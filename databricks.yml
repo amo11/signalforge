@@ -1,0 +1,19 @@
+bundle:
+  name: signalforge
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog catalog for this target
+    default: signalforge_dev
+
+# No workspace host or profile here, on purpose: pass -p <profile> or set
+# DATABRICKS_CONFIG_PROFILE. See SETUP.md.
+targets:
+  dev:
+    mode: development
+    default: true
+    variables:
+      catalog: signalforge_dev
