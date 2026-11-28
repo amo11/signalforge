@@ -4,7 +4,8 @@
     tables.py  ddl(catalog) -> list[str] of CREATE TABLE IF NOT EXISTS statements (partitioned by ds)
     job.py     Lakeflow Job entry point
 
-To add a source: create sources/<name>/ with those three files, plus resources/<name>.job.yml.
+To add a source: create sources/<name>/ with those three files, plus resources/<name>.job.yml,
+then re-run the one-time setup job (it creates every source's tables).
 """
 import importlib
 import pkgutil

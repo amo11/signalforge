@@ -33,7 +33,8 @@ Everything machine- or person-specific (workspace URL, login profile, API keys) 
 ```bash
 databricks bundle validate -t dev -p <name>
 databricks bundle deploy   -t dev -p <name>
-databricks bundle run yfinance_daily -t dev -p <name>
+databricks bundle run setup          -t dev -p <name>   # once per environment: catalog, schemas, volume, tables
+databricks bundle run yfinance_daily -t dev -p <name>   # the daily job
 ```
 
 If `DATABRICKS_HOST` or `DATABRICKS_TOKEN` are set in your environment, they take priority over the profile. Unset them first, or the bundle may deploy to a different workspace.

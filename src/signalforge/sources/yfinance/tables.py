@@ -15,7 +15,7 @@ f"""CREATE TABLE IF NOT EXISTS {c}.bronze.yf_daily_prices (
   {meta},
   ds STRING NOT NULL COMMENT 'Trading date (exchange-local), daily partition, YYYY-MM-DD'
 ) PARTITIONED BY (ds)
-COMMENT 'Daily OHLCV bars from yfinance. One row per ticker per trading day (ds). Recent days are re-merged because Yahoo revises them.'""",
+COMMENT 'Daily OHLCV bars from yfinance. One row per ticker per trading day (ds). Each run rewrites the ds partitions it loads (recent days get refreshed because Yahoo revises them).'""",
 
 f"""CREATE TABLE IF NOT EXISTS {c}.bronze.yf_price_targets (
   ticker STRING NOT NULL,

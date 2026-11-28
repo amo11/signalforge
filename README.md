@@ -8,15 +8,17 @@ SignalForge turns social chatter about stocks into scored market signals (buzz, 
 Code is organized **by source**. Each source is self-contained, so adding one never touches the others.
 ```
 src/signalforge/
-├── bootstrap.py           shared setup: catalog, schemas, volume, ref/ops tables + each source's tables
-├── common/                shared helpers: ds convention, MERGE by ds, ingest log
+├── setup/                 ONE-TIME: create_objects.py (catalog, schemas, volume, all tables)
+├── ref/                   DAILY shared reference data: watchlist_snapshot.py
+├── common/                shared helpers: ds convention, ds-partition replace, ingest log
 └── sources/
-    └── yfinance/          fetch.py (pure pandas) · tables.py (DDL) · job.py (Lakeflow Job entry)
+    └── yfinance/          fetch.py (pure pandas) · tables.py (DDL) · job.py (daily ingest)
 resources/
-└── yfinance.job.yml       one Lakeflow Job per source
+├── setup.job.yml          one-time job, no schedule
+└── yfinance.job.yml       daily job: watchlist_snapshot → ingest (one daily job per source)
 tests/                     mirrors src/
 ```
-**Adding a source:** create `src/signalforge/sources/<name>/` with `fetch.py`, `tables.py` and `job.py`, then add `resources/<name>.job.yml`. Bootstrap discovers it automatically.
+**Adding a source:** create `src/signalforge/sources/<name>/` with `fetch.py`, `tables.py` and `job.py`, then add `resources/<name>.job.yml`. Re-run the setup job once to create its tables (it discovers new sources automatically).
 
 ## Status
 - [x] Daily yfinance job: daily prices, analyst price targets, analyst recommendations → bronze
@@ -28,11 +30,12 @@ uv sync                                           # creates .venv from uv.lock
 uv run pytest                                     # unit tests, no Databricks needed
 databricks bundle validate -t dev -p <profile>
 databricks bundle deploy   -t dev -p <profile>
-databricks bundle run yfinance_daily -t dev -p <profile>
+databricks bundle run setup          -t dev -p <profile>   # once: catalog, schemas, tables
+databricks bundle run yfinance_daily -t dev -p <profile>   # daily (scheduled, paused by default)
 ```
 
 ## Tables (catalog `signalforge_dev`)
-**Convention:** every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). For facts, `ds` is the event date; for snapshots, it's the snapshot date. Writes are idempotent per `ds`, so re-running a day never duplicates.
+**Convention:** every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). For facts, `ds` is the event date; for snapshots, it's the snapshot date. Data writes replace whole `ds` partitions (`INSERT ... REPLACE WHERE ds IN (...)`), so a partition always holds exactly its latest run, and re-running or backfilling a day never duplicates. `ops.ingest_log` is the exception: it's append-only, one row per ticker per run.
 
 | Table | Grain | `ds` means |
 |---|---|---|

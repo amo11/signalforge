@@ -1,4 +1,4 @@
-"""Shared Spark helpers used by every source: metadata stamping, MERGE by ds, and the ingest log."""
+"""Shared Spark helpers used by every source: metadata stamping, ds-partition replace, and the ingest log."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -7,6 +7,8 @@ import uuid
 
 import pandas as pd
 from pyspark.sql import DataFrame, SparkSession, functions as F
+
+from signalforge.common.partitions import assert_unique, replace_predicate, ds_values
 
 INGEST_LOG_SCHEMA = ("ticker STRING, status STRING, price_rows INT, target_rows INT, "
                      "rec_rows INT, error STRING")
@@ -27,24 +29,27 @@ class RunContext:
                    .withColumn("_batch_id", F.lit(self.batch_id))
                    .withColumn("_source", F.lit(self.source)))
 
-    def merge(self, pdf: pd.DataFrame, table: str, keys: list[str]) -> int:
-        """Upsert a pandas frame into `catalog.table` on keys (which must include ds).
+    def replace_partitions(self, pdf: pd.DataFrame, table: str, keys: list[str]) -> int:
+        """Rewrite every ds partition present in pdf with exactly pdf's rows.
 
-        The target is restricted to the ds partitions present in pdf, so the MERGE prunes
-        instead of scanning the whole table. Re-running a day never duplicates rows.
+        Atomic per table (one Delta commit via REPLACE WHERE). Partitions not in pdf are left
+        alone, so a backfill of any date range is just a re-run. `keys` is the table's grain,
+        checked for duplicates first because a replace doesn't dedupe. An empty frame writes
+        nothing (it never wipes partitions).
         """
-        if "ds" not in keys:
-            raise ValueError("MERGE keys must include ds")
         if pdf.empty:
             print(f"{table}: nothing to write")
             return 0
+        assert_unique(pdf, keys)
+        ds_list = ds_values(pdf)
+        target = f"{self.catalog}.{table}"
         view = f"src_{uuid.uuid4().hex[:8]}"
         self.stamp(self.spark.createDataFrame(pdf)).createOrReplaceTempView(view)
-        ds_list = ", ".join(f"'{d}'" for d in sorted(pdf["ds"].unique()))
-        on = f"t.ds IN ({ds_list}) AND " + " AND ".join(f"t.{k} = s.{k}" for k in keys)
-        self.spark.sql(f"MERGE INTO {self.catalog}.{table} t USING {view} s ON {on} "
-                       "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *")
-        print(f"{table}: merged {len(pdf)} rows into {pdf['ds'].nunique()} ds partition(s)")
+        cols = ", ".join(f"`{c}`" for c in self.spark.table(target).columns)  # match by name
+        self.spark.sql(f"INSERT INTO {target} REPLACE WHERE {replace_predicate(ds_list)} "
+                       f"SELECT {cols} FROM {view}")
+        print(f"{table}: replaced {len(ds_list)} ds partition(s) with {len(pdf)} rows "
+              f"({ds_list[0]} .. {ds_list[-1]})")
         return len(pdf)
 
     def write_ingest_log(self, job: str, rows: list[dict]) -> None:
