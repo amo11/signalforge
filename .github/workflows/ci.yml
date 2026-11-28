@@ -1,0 +1,70 @@
+# CI: runs on every PR into main (and is reused by the deploy workflow).
+# Steps skip themselves until the files they need exist, so this can merge before the code does.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect Python project
+        id: detect
+        run: echo "found=$([ -f pyproject.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Install uv
+        if: steps.detect.outputs.found == 'true'
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies (exactly as locked)
+        if: steps.detect.outputs.found == 'true'
+        run: uv sync --locked
+
+      - name: Unit tests
+        if: steps.detect.outputs.found == 'true'
+        run: uv run pytest -q
+
+      - name: Nothing to test yet
+        if: steps.detect.outputs.found != 'true'
+        run: echo "No pyproject.toml yet; skipping tests."
+
+  validate:
+    name: validate bundle (prod)
+    runs-on: ubuntu-latest
+    environment: prod            # holds DATABRICKS_HOST / CLIENT_ID / CLIENT_SECRET
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect bundle
+        id: detect
+        run: echo "found=$([ -f databricks.yml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Databricks CLI
+        if: steps.detect.outputs.found == 'true'
+        uses: databricks/setup-cli@main
+
+      - name: Validate prod target
+        if: steps.detect.outputs.found == 'true'
+        run: databricks bundle validate -t prod
+
+      - name: Nothing to validate yet
+        if: steps.detect.outputs.found != 'true'
+        run: echo "No databricks.yml yet; skipping bundle validation."

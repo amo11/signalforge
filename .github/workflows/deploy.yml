@@ -1,0 +1,52 @@
+# CD: every merge to main re-runs CI, then deploys the bundle to the prod target and runs the
+# one-time setup job (idempotent, so new tables from a new source get created automatically).
+name: Deploy to prod
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-prod          # never two prod deploys at once; queue instead of cancelling
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  deploy:
+    name: deploy (prod)
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect bundle
+        id: detect
+        run: echo "found=$([ -f databricks.yml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Databricks CLI
+        if: steps.detect.outputs.found == 'true'
+        uses: databricks/setup-cli@main
+
+      - name: Deploy bundle to prod
+        if: steps.detect.outputs.found == 'true'
+        run: databricks bundle deploy -t prod
+
+      - name: Run setup job (create any new catalog objects)
+        if: steps.detect.outputs.found == 'true'
+        run: databricks bundle run setup -t prod
+
+      - name: Nothing to deploy yet
+        if: steps.detect.outputs.found != 'true'
+        run: echo "No databricks.yml yet; skipping deploy."
