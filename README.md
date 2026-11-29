@@ -98,6 +98,13 @@ Every table is built to be understood by an **AI agent** (Genie, an LLM, a noteb
 - Setup also refuses to run if a live table has drifted from its contract.
 - Every example query was executed against the real tables.
 
+**Two kinds of agent, two entry points:**
+
+| Agent | Finds the metadata in |
+|---|---|
+| **Data agents** inside Databricks (Genie, Databricks Assistant) | Unity Catalog: comments, tags and keys, applied from the contracts |
+| **Coding agents** on the repo (Claude Code, Codex, Cursor, Copilot) | [`AGENTS.md`](AGENTS.md) at the root (`CLAUDE.md` imports it): where the dictionary, contracts and notebook are, the data rules, how to add a table, the commands and workflow rules |
+
 **Read it:** [`docs/DATA_DICTIONARY.md`](docs/DATA_DICTIONARY.md) (generated from the contracts) and the [`notebooks/explore_signalforge`](notebooks/explore_signalforge.py) notebook. The notebook shows what the catalog says about itself, freshness and coverage checks, the contract example questions run live, a worked price vs analyst-consensus analysis, and pitfalls.
 
 ## Fault tolerance
@@ -132,6 +139,7 @@ The pipeline assumes the source **will** fail: free APIs time out, rate-limit an
 
 Code is organized **by source**, so adding one never touches the others. One-time work lives in `setup/`, separate from the daily jobs.
 ```
+AGENTS.md · CLAUDE.md        instructions for coding agents (CLAUDE.md imports AGENTS.md)
 databricks.yml               bundle: dev + prod targets (no workspace URL in git)
 resources/
 ├── setup.job.yml            one-time job, no schedule
