@@ -3,12 +3,13 @@
 ```
 PR into main      →  CI: uv sync --locked → pytest → databricks bundle validate -t prod
 merge to main     →  CI again → databricks bundle deploy -t prod → bundle run setup -t prod
+                     → bundle run genie_benchmarks -t prod
 ```
 
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `.github/workflows/ci.yml` | PR into `main`, manual, or called by deploy | **test**: installs the locked env with uv and runs the unit tests. **validate**: checks the bundle's `prod` target against the workspace. |
-| `.github/workflows/deploy.yml` | push to `main` (i.e. a merge), manual | Re-runs CI, then deploys jobs + code to the `prod` target and runs the idempotent `setup` job so any new tables exist. Deploys are queued, never run in parallel. |
+| `.github/workflows/deploy.yml` | push to `main` (i.e. a merge), manual | Re-runs CI, then deploys jobs + code to the `prod` target and runs the idempotent `setup` job so any new tables exist, then the Genie benchmarks (fails below 80% accuracy, so a change that makes the agent worse shows up red). Deploys are queued, never run in parallel. |
 
 Steps skip themselves when the files they need (`pyproject.toml`, `databricks.yml`) don't exist yet.
 

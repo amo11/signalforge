@@ -14,6 +14,12 @@ variables:
       USE SCHEMA, SELECT) on the catalog. Needed in prod, where the CI/CD service principal
       owns the catalog and nobody else can see it otherwise.
     default: account users
+  warehouse_id:
+    description: >
+      SQL warehouse the Genie space runs its queries on, looked up by name so no workspace
+      id is committed. Free Edition comes with this serverless warehouse.
+    lookup:
+      warehouse: Serverless Starter Warehouse
 
 # No workspace host or profile here, on purpose: pass -p <profile> or set
 # DATABRICKS_CONFIG_PROFILE (local), or DATABRICKS_HOST/CLIENT_ID/CLIENT_SECRET (CI). See SETUP.md.
@@ -44,3 +50,6 @@ targets:
         yfinance_daily:
           schedule:
             pause_status: UNPAUSED  # paused in dev, live in prod
+        genie_benchmarks:
+          schedule:
+            pause_status: UNPAUSED  # agent accuracy tracked daily in prod

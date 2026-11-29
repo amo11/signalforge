@@ -22,6 +22,8 @@ streaming ingestion · medallion pipelines · Lakeflow orchestration · AI enric
 ![Data](https://img.shields.io/badge/data-free_APIs-3fb950)
 ![Agentic tables](https://img.shields.io/badge/%F0%9F%A4%96_agentic-tables-8A2BE2)
 ![Metric views](https://img.shields.io/badge/UC-metric_views-D4AF37)
+![Genie](https://img.shields.io/badge/Genie-agent_as_code-8A2BE2)
+![Benchmarks](https://img.shields.io/badge/agent-benchmarked_daily-3fb950)
 
 </div>
 
@@ -36,20 +38,21 @@ SignalForge turns social chatter about stocks into scored market signals (buzz, 
 4. [Silver layer](#silver-layer)
 5. [Gold layer](#gold-layer)
 6. [Metric views](#metric-views)
-7. [Data quality](#data-quality)
-8. [Agentic tables](#agentic-tables)
-9. [Fault tolerance](#fault-tolerance)
-10. [Dev vs prod](#dev-vs-prod)
-11. [Repo layout](#repo-layout)
-12. [Getting started](#getting-started)
-13. [CI/CD](#cicd)
-14. [Roadmap](#roadmap)
+7. [Genie agent](#genie-agent)
+8. [Data quality](#data-quality)
+9. [Agentic tables](#agentic-tables)
+10. [Fault tolerance](#fault-tolerance)
+11. [Dev vs prod](#dev-vs-prod)
+12. [Repo layout](#repo-layout)
+13. [Getting started](#getting-started)
+14. [CI/CD](#cicd)
+15. [Roadmap](#roadmap)
 
 ## Architecture
 
-<img alt="SignalForge architecture, top down: GitHub and Yahoo Finance on top; the medallion layers down the middle (ingest, bronze, build silver, silver, build gold, gold, metric views); supporting tables (watchlist, logs, quarantine, quality results) on the right; platform and agentic metadata on the left" src="docs/images/architecture-dark.png">
+<img alt="SignalForge architecture, top down: GitHub and Yahoo Finance on top; the medallion layers down the middle (ingest, bronze, build silver, silver, build gold, gold, metric views, Genie agent); supporting tables (watchlist, logs, quarantine, quality results, agent benchmark results) on the right; platform and agentic metadata on the left" src="docs/images/architecture-dark.png">
 
-Read it **top down**. Sources are on top. The **medallion layers run down the middle**: each job step (green pill) sits right above the layer it writes, **bronze** (raw, as fetched) → **silver** (clean, checked, derived) → **gold** (one table per question) → **metrics** (governed measures as metric views), in their metal colors. The agent will continue further down. **Supporting tables** sit on the right, next to the step that writes them: the watchlist, the ingest log, quarantine and quality results. The **platform** is on the left: deploy, the one-time setup job, and the agentic metadata it applies to every table. **Blue** is deploy, **purple** is setup and metadata, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
+Read it **top down**. Sources are on top. The **medallion layers run down the middle**: each job step (green pill) sits right above the layer it writes, **bronze** (raw, as fetched) → **silver** (clean, checked, derived) → **gold** (one table per question) → **metrics** (governed measures as metric views), in their metal colors, and the **Genie agent** at the bottom, answering from gold and metrics. **Supporting tables** sit on the right, next to the step that writes them: the watchlist, the ingest log, quarantine, quality results and the agent's benchmark results. The **platform** is on the left: deploy, the one-time setup job, and the agentic metadata it applies to every table. **Blue** is deploy, **purple** is setup and metadata, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
 
 ## What runs today
 
@@ -60,6 +63,7 @@ Read it **top down**. Sources are on top. The **medallion layers run down the mi
 | `yfinance_daily` · `ingest` | Daily, 6:30pm ET Mon–Fri | Fetches prices, analyst price targets and recommendations from yfinance, logs every ticker, and rewrites the matching `ds` partitions. If more than 20% of tickers fail, it writes nothing. |
 | `yfinance_daily` · `build_silver` | Daily, after ingest | Finds the bronze partitions that changed, applies the quality rules (bad rows → quarantine), builds the silver tables and logs every rule's result. |
 | `yfinance_daily` · `build_gold` | Daily, after build_silver | Rebuilds the changed gold partitions: per-stock daily facts with analyst data joined as of each day, analyst change events, and a whole-watchlist daily summary. |
+| `genie_benchmarks` · `run_benchmarks` | Daily 7:30pm ET Mon–Fri, and after every prod deploy | Asks the Genie agent its 15 benchmark questions, lets Databricks grade each answer against reference SQL, logs every result and fails below 80% accuracy. |
 
 Backfill any window without changing code. Each trading day is one `ds` partition, rewritten whole:
 ```bash
@@ -88,6 +92,7 @@ databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=t
 | `metrics.stock_performance` · `market_breadth` · `analyst_activity` | metric views over gold (see [Metric views](#metric-views)) | n/a (views) | live |
 | `ops.ingest_log` | ticker × run (status, row counts, error) | run date | append-only |
 | `ops.dq_results` | quality rule × table × run (checked, failed) | run date | append-only |
+| `ops.genie_eval_results` | benchmark question × evaluation run (grade, reasons, Genie's SQL vs reference) | run date | append-only |
 
 Every bronze row carries `_ingest_ts`, `_batch_id` and `_source`; every silver and gold row `_built_ts` and `_batch_id`. Full column-level reference: [`docs/DATA_DICTIONARY.md`](docs/DATA_DICTIONARY.md).
 
@@ -144,6 +149,30 @@ ORDER BY compounded_return DESC
 
 Metric views are views, so they have no `ds` partitions of their own; they read the ds-partitioned gold tables live, so they're as fresh as the last `build_gold`.
 
+## Genie agent
+
+A **Genie space** ("SignalForge market analyst") lets anyone ask about the watchlist in plain English. It answers from the gold tables and metric views, and says plainly when a question is out of scope.
+
+| Question | What Genie does |
+|---|---|
+| "Which stock did best over the last 5 trading days?" | Queries `metrics.stock_performance` with `MEASURE(compounded_return)` and answers "PLTR, +19.99%, up on all 5 days" |
+| "Will NVDA go up next week?" | Declines: the space has history only, no forecasts, and offers NVDA's recent performance instead |
+| "What is the price of Bitcoin?" | Declines: only the ~20 watchlist tickers are covered |
+
+**Nothing is configured in the UI: the space is code.** It deploys with the bundle (`genie_spaces` resource) to dev and prod, like the jobs:
+
+| In the space | Comes from |
+|---|---|
+| Data sources: 3 metric views, 3 gold tables, the watchlist | [`genie/space.yml`](genie/space.yml) |
+| Instructions: where to look, what `ds` and "latest" mean, returns as percentages, NULL handling, no look-ahead, scope | `genie/space.yml`, plus every metric view's **can't answer** list |
+| **30 example questions with SQL** | The table contracts and metric views (the same, already executed, examples as the data dictionary) |
+| Entity matching on `ticker`, `company_name`, `event_type` | `genie/space.yml` ("Tesla" → `TSLA`) |
+| **15 benchmark questions** with reference SQL | `genie/space.yml`, phrased differently from the examples |
+
+`src/signalforge/genie/space.py` combines them into [`resources/genie.space.yml`](resources/genie.space.yml) with `${var.catalog}` in every name. CI fails if that file is stale, if an example or benchmark reads a table outside the space, or if a benchmark repeats an example question (it would test copying, not understanding).
+
+**Benchmarked like data quality.** The `genie_benchmarks` job asks Genie every benchmark question. Databricks grades each answer by comparing its **result** with the reference result (different but equivalent SQL still counts). The job appends every grade, with Genie's SQL and the reason for any miss, to `ops.genie_eval_results`, and fails below 80%. It runs after every prod deploy, so a change that makes the agent worse shows up red on the merge, and daily, because the data changes.
+
 ## Data quality
 
 Quality rules are **declared in each silver table's contract**, next to its column descriptions, so people, CI and agents all see the same rules:
@@ -179,7 +208,7 @@ Every table is built to be understood by an **AI agent** (Genie, an LLM, a noteb
 | `layer`, `domain`, `source`, `refresh`, `contains_pii` | Table tags | Filter and discover tables by purpose; governance at a glance |
 | Primary key | Informational `PRIMARY KEY` constraint | Tells agents the grain and how to join without double counting |
 | Joins and caveats | Data dictionary + notebook | e.g. "`period` is relative to `ds`; convert before comparing" |
-| **Example questions with SQL** | Data dictionary + notebook (and later Genie) | Few-shot examples of correct queries |
+| **Example questions with SQL** | Data dictionary + notebook + **Genie** (as its example SQL) | Few-shot examples of correct queries |
 | Metric views: measures, dimensions, display names, **synonyms**, caveats, **what it can't answer** | `metrics.*` metric views (from `metric_views/*.yml`) | "Win rate" and "A/D ratio" mean one thing everywhere; synonyms map "total return" or "breadth" to the right measure |
 
 **Kept true automatically:**
@@ -237,10 +266,13 @@ AGENTS.md · CLAUDE.md        instructions for coding agents (CLAUDE.md imports 
 databricks.yml               bundle: dev + prod targets (no workspace URL in git)
 resources/
 ├── setup.job.yml            one-time job, no schedule
-└── yfinance.job.yml         daily job: watchlist_snapshot → ingest → build_silver → build_gold
+├── yfinance.job.yml         daily job: watchlist_snapshot → ingest → build_silver → build_gold
+├── genie.space.yml          the Genie space (generated from genie/space.yml + contracts + metric views)
+└── genie.job.yml            Genie benchmarks: daily and after every prod deploy
 src/signalforge/
 ├── setup/                   create_objects.py (catalog, schemas, tables, metadata) · grants.py
 ├── metadata/                contracts.py (load, validate, apply) · metric_views.py (validate, create) · dictionary.py
+├── genie/                   space.py (generates the space resource) · run_benchmarks.py + benchmarks.py
 ├── ref/                     watchlist_snapshot.py
 ├── silver/                  tables.py · specs.py (one spec per silver table)
 ├── gold/                    tables.py · specs.py (one spec per gold table, as-of joins)
@@ -250,6 +282,7 @@ src/signalforge/
     └── yfinance/            fetch.py (pure pandas) · tables.py (DDL) · job.py (daily ingest)
 contracts/<schema>/<table>.yml  one metadata contract per table (descriptions, units, keys, tags, examples)
 metric_views/<name>.yml      one UC metric view per file (dimensions, measures, synonyms, examples)
+genie/space.yml              the Genie space: tables, instructions, sample questions, benchmarks
 notebooks/                   explore_signalforge.py: start-here usage notebook (deployed to the workspace)
 tests/                       mirrors src/, no Spark or network needed
 .github/workflows/           ci.yml · deploy.yml
@@ -272,7 +305,7 @@ databricks bundle run yfinance_daily -t dev -p <profile>   # the daily job
 
 ```
 PR into main   →  CI:     uv sync --locked → pytest → databricks bundle validate -t prod
-merge to main  →  Deploy: CI → databricks bundle deploy -t prod → bundle run setup -t prod
+merge to main  →  Deploy: CI → databricks bundle deploy -t prod → bundle run setup -t prod → bundle run genie_benchmarks -t prod
 ```
 Prod is never deployed by hand. GitHub Actions authenticates as a service principal with OAuth, and its credentials live only in the GitHub `prod` environment. Details: [docs/CICD.md](docs/CICD.md).
 
@@ -285,7 +318,7 @@ Prod is never deployed by hand. GitHub Actions authenticates as a service princi
 - [x] Silver: clean daily prices, analyst targets and consensus with derived measures; quality rules in contracts, quarantine, quality gate
 - [x] Gold: per-stock daily facts with as-of analyst data, analyst change events, whole-watchlist daily summary; no-look-ahead rules
 - [x] Metric views: stock performance, market breadth and analyst activity measures defined once in Unity Catalog, checked in CI
-- [ ] Genie agent over gold
+- [x] Genie agent over gold and metric views: space as code, 30 example SQLs from the contracts, 15 benchmarks run daily and on every deploy
 - [ ] Bluesky Jetstream listener: live `$TICKER` posts
 - [ ] Silver for social posts: cleaning, dedupe, AI sentiment and price-target extraction
 - [ ] Gold for social: buzz vs price, crowd vs analyst targets, caller scorecard

@@ -1,0 +1,28 @@
+resources:
+  jobs:
+    genie_benchmarks:
+      name: signalforge_genie_benchmarks
+      description: >
+        Asks the Genie space its benchmark questions (genie/space.yml), lets Databricks grade each
+        answer against the reference SQL, appends every result to ops.genie_eval_results and fails
+        when accuracy drops below min_accuracy. Runs after every prod deploy and daily after the data job.
+      max_concurrent_runs: 1
+      parameters:
+        - name: min_accuracy
+          default: "0.8"
+      schedule:
+        quartz_cron_expression: "0 30 19 ? * MON-FRI"   # 7:30pm New York, an hour after the daily data job
+        timezone_id: America/New_York
+        pause_status: PAUSED                             # prod turns it on (databricks.yml)
+      environments:
+        - environment_key: default
+          spec:
+            client: "2"
+      tasks:
+        - task_key: run_benchmarks
+          environment_key: default
+          spark_python_task:
+            python_file: ../src/signalforge/genie/run_benchmarks.py
+            parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
+                         "--space_id", "${resources.genie_spaces.signalforge.id}",
+                         "--min_accuracy", "{{job.parameters.min_accuracy}}"]

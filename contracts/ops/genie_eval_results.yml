@@ -1,0 +1,64 @@
+table: ops.genie_eval_results
+description: >
+  Every answer the Genie agent gave to its benchmark questions, graded by Databricks against the
+  reference SQL in genie/space.yml. One row per question per evaluation run. Use it to track the
+  agent's accuracy over time and to see which questions it gets wrong, and how.
+grain: one row per benchmark question per evaluation run
+ds: the run date (America/New_York)
+refresh: append-only; every run of the signalforge_genie_benchmarks job adds rows
+source: the genie_benchmarks job (Genie benchmark evaluation API)
+primary_key: [eval_run_id, question_id]
+tags:
+  layer: ops
+  domain: agent_quality
+  source: signalforge
+  refresh: per_run
+  contains_pii: "false"
+caveats:
+  - "Only assessment = GOOD counts as correct. BAD means Genie's result differed from the reference result; NEEDS_REVIEW means Databricks couldn't decide automatically."
+  - "Grading compares results, not SQL text: different but equivalent SQL is GOOD."
+  - Both sides run on the data of the day, so a question can flip when the data changes; look at the trend, not one run.
+joins:
+  - "ops.genie_eval_results ON question_id across runs to follow one question over time"
+columns:
+  run_ts:
+    description: When the benchmark job started.
+    unit: timestamp UTC
+  eval_run_id:
+    description: Id of the Genie evaluation run.
+  space_id:
+    description: Id of the Genie space that was evaluated (differs between dev and prod).
+  question_id:
+    description: Id of the benchmark question, stable across runs while its text is unchanged.
+  question:
+    description: The benchmark question as asked.
+    example: Which stock had the single worst day, and when?
+  assessment:
+    description: Databricks' grade of Genie's answer.
+    values: GOOD, BAD, NEEDS_REVIEW
+  reasons:
+    description: Why an answer was not GOOD, comma-separated.
+    example: RESULT_MISSING_COLUMNS, LLM_JUDGE_INCORRECT_TABLE_OR_FIELD_USAGE
+  expected_sql:
+    description: Reference SQL from genie/space.yml, with the catalog filled in.
+  genie_sql:
+    description: The SQL Genie generated for the question.
+  ds:
+    description: Run date, daily partition, YYYY-MM-DD.
+    example: "2026-11-30"
+example_questions:
+  - question: How accurate was the Genie agent on each run?
+    sql: |
+      SELECT ds, eval_run_id, count_if(assessment = 'GOOD') AS correct, count(*) AS questions,
+             round(count_if(assessment = 'GOOD') / count(*), 2) AS accuracy
+      FROM ops.genie_eval_results
+      GROUP BY ds, eval_run_id
+      ORDER BY min(run_ts) DESC
+  - question: Which benchmark questions does Genie get wrong most often, and why?
+    sql: |
+      SELECT question, count_if(assessment <> 'GOOD') AS misses, count(*) AS runs,
+             max_by(reasons, run_ts) AS latest_reasons
+      FROM ops.genie_eval_results
+      GROUP BY question
+      HAVING misses > 0
+      ORDER BY misses DESC

@@ -1,0 +1,169 @@
+# The SignalForge Genie space: the hand-written part.
+#
+# `uv run python src/signalforge/genie/space.py` combines this file with the table contracts and the
+# metric views into resources/genie.space.yml (a bundle resource, generated; do not edit it):
+#   - data sources       = `tables` below
+#   - example SQL        = every example question of those tables' contracts and metric views
+#   - instructions       = `instructions` below + each metric view's "cannot answer" list
+#   - benchmarks         = `benchmarks` below, phrased differently from the examples, so a benchmark
+#                          tests whether Genie generalizes instead of copying an example
+# CI fails if the generated file is stale or a benchmark repeats an example question.
+
+title: SignalForge market analyst
+description: >
+  Ask about the watchlist's stocks in plain English: performance, volatility, volume, market
+  breadth and what analysts changed. Answers come from the gold tables and metric views, with
+  analyst data as known on each trading day. For analysis and learning only, not investment advice.
+
+tables:
+  - metrics.stock_performance
+  - metrics.market_breadth
+  - metrics.analyst_activity
+  - gold.ticker_daily
+  - gold.market_daily
+  - gold.analyst_events
+  - ref.watchlist
+
+# Columns whose values people type in their own words ("Tesla", "tsla", "target cut").
+entity_matching:
+  gold.ticker_daily: [ticker]
+  gold.analyst_events: [ticker, event_type]
+  ref.watchlist: [ticker, company_name, asset_type]
+
+sample_questions:
+  - Which stocks did best over the last 5 trading days?
+  - How was market breadth each week?
+  - Which stocks have the most upside to the analyst target right now?
+  - What did analysts change this week?
+  - Which day was the worst for the watchlist, and who fell the most?
+
+instructions: |
+  ## Where to look
+  - For standard numbers (returns over a period, win rate, volatility, upside, advance/decline ratio,
+    share of up days, target raises and cuts) query the metric views in the metrics schema with
+    MEASURE(<measure>) and GROUP BY the dimensions. Never SELECT * from a metric view.
+  - For row-level facts (a stock's close or return on a given day, the top gainer on a day, the text of
+    an analyst change) use the gold tables. ticker_daily is one row per stock per trading day;
+    market_daily is one row per trading day for the whole watchlist; analyst_events is one row per change.
+  - Company names and asset types (stock or etf) are in ref.watchlist; use its latest ds only.
+  - When a question asks which day or when something happened to a stock (its best or worst day, its
+    close on a date), answer from the rows of gold.ticker_daily and return ds. Measures such as
+    worst_day_return give the value but not the date.
+
+  ## Dates
+  - ds is a STRING 'YYYY-MM-DD'. In ticker_daily and market_daily it is the trading date. In
+    analyst_events it is the day our daily snapshot saw the change, not when the analyst published it.
+  - "Latest", "today" or "right now" means the latest ds in the table, not current_date(): there is no
+    row for weekends, holidays or today before the evening run.
+  - "Last N trading days" means the last N distinct ds values. "This week" or "this month" means the
+    trading_week or trading_month of the latest ds.
+
+  ## Numbers
+  - Returns, volatility, upside and change_pct are ratios: 0.012 means +1.2%. Show them as percentages
+    with one or two decimals.
+  - The first trading day of history has no returns (NULL), so market_daily shows no advancers,
+    decliners or top gainer for it. Leave such days out of rankings and day-by-day lists of returns.
+  - compounded_return is per ticker: group it by ticker or company. For a group of stocks use
+    avg_return_1d instead.
+  - Prices are in USD.
+
+  ## Analyst data
+  - Analyst columns are as of each trading day (the latest snapshot on or before it), so there is no
+    look-ahead. ETFs (SPY, QQQ) have no analyst data; that is expected, not missing data.
+  - If analyst results are empty, say that analyst history starts with the first daily snapshot and
+    changes need two snapshots, rather than saying nothing happened.
+
+  ## Scope
+  - The data covers about 20 watchlist tickers, daily, from Yahoo Finance. If a question is about other
+    tickers, the whole market, intraday moves, forecasts or advice, say plainly that this space can't
+    answer it and suggest the closest question it can answer.
+  - Never give investment advice or predictions; describe what happened.
+
+benchmarks:
+  - question: What's the best performing stock over the whole period?
+    sql: |
+      SELECT ticker, MEASURE(compounded_return) AS compounded_return
+      FROM metrics.stock_performance
+      GROUP BY ALL
+      ORDER BY compounded_return DESC
+      LIMIT 1
+  - question: Which stock had the single worst day, and when?
+    sql: |
+      SELECT ticker, ds, return_1d
+      FROM gold.ticker_daily
+      WHERE return_1d IS NOT NULL
+      ORDER BY return_1d
+      LIMIT 1
+  - question: How many tickers do we track, split by stocks and ETFs?
+    sql: |
+      SELECT asset_type, count(*) AS tickers
+      FROM ref.watchlist
+      WHERE ds = (SELECT max(ds) FROM ref.watchlist)
+      GROUP BY asset_type
+  - question: What was the advance/decline ratio in the most recent trading week?
+    sql: |
+      SELECT MEASURE(advance_decline_ratio) AS advance_decline_ratio
+      FROM metrics.market_breadth
+      WHERE trading_week = (SELECT max(CAST(DATE_TRUNC('WEEK', ds) AS DATE)) FROM gold.market_daily)
+  - question: What's NVDA's win rate?
+    sql: |
+      SELECT MEASURE(win_rate) AS win_rate
+      FROM metrics.stock_performance
+      WHERE ticker = 'NVDA'
+  - question: Compare the average daily return of stocks and ETFs.
+    sql: |
+      SELECT asset_type, MEASURE(avg_return_1d) AS avg_return_1d
+      FROM metrics.stock_performance
+      GROUP BY ALL
+  - question: What did Tesla close at on the latest trading day?
+    sql: |
+      SELECT close
+      FROM gold.ticker_daily
+      WHERE ticker = 'TSLA' AND ds = (SELECT max(ds) FROM gold.ticker_daily)
+  - question: Which stock is the most volatile right now?
+    sql: |
+      SELECT ticker, volatility_20d
+      FROM gold.ticker_daily
+      WHERE ds = (SELECT max(ds) FROM gold.ticker_daily)
+      ORDER BY volatility_20d DESC
+      LIMIT 1
+  - question: Show the watchlist's median daily return for each trading day.
+    sql: |
+      SELECT trading_date, MEASURE(avg_median_return_1d) AS median_return_1d
+      FROM metrics.market_breadth
+      GROUP BY ALL
+      ORDER BY trading_date
+  - question: Show Apple's 5-day return on each trading day.
+    sql: |
+      SELECT ds, return_5d
+      FROM gold.ticker_daily
+      WHERE ticker = 'AAPL' AND return_5d IS NOT NULL
+      ORDER BY ds
+  - question: Which weekday has the highest average return?
+    sql: |
+      SELECT weekday, MEASURE(avg_return_1d) AS avg_return_1d
+      FROM metrics.market_breadth
+      GROUP BY ALL
+      ORDER BY avg_return_1d DESC
+      LIMIT 1
+  - question: Who was the top gainer on each trading day?
+    sql: |
+      SELECT ds, top_gainer, top_gainer_return
+      FROM gold.market_daily
+      WHERE top_gainer IS NOT NULL
+      ORDER BY ds
+  - question: On how many days did every stock in the watchlist fall?
+    sql: |
+      SELECT count(*) AS days
+      FROM gold.market_daily
+      WHERE decliners = tickers
+  - question: How many analyst target raises have there been in total?
+    sql: |
+      SELECT MEASURE(target_raises) AS target_raises
+      FROM metrics.analyst_activity
+  - question: Which stocks traded more than twice their usual volume, and on which days?
+    sql: |
+      SELECT ticker, ds
+      FROM gold.ticker_daily
+      WHERE unusual_volume
+      ORDER BY ds, ticker

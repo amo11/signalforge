@@ -1,0 +1,557 @@
+# Generated from genie/space.yml, contracts/ and metric_views/ by
+# `uv run python src/signalforge/genie/space.py`. Do not edit by hand.
+resources:
+  genie_spaces:
+    signalforge:
+      title: SignalForge market analyst
+      description: 'Ask about the watchlist''s stocks in plain English: performance, volatility, volume, market breadth and what analysts changed. Answers come from the gold tables and metric views, with analyst data as known on each trading day. For analysis and learning only, not investment advice.'
+      warehouse_id: ${var.warehouse_id}
+      serialized_space:
+        version: 2
+        config:
+          sample_questions:
+          - id: 19fb7144fa11bc5f576b5e4ff00d0357
+            question:
+            - What did analysts change this week?
+          - id: 3e3641d3dd8a77cfe70d009b6e06090a
+            question:
+            - How was market breadth each week?
+          - id: 54e8eb8e589a7564ab691436b7e0b123
+            question:
+            - Which stocks did best over the last 5 trading days?
+          - id: 9ff00b3d9a2e6da5e172229f6644f62c
+            question:
+            - Which day was the worst for the watchlist, and who fell the most?
+          - id: a97a645b61aaddb0ea2ffc8c6c8fcc27
+            question:
+            - Which stocks have the most upside to the analyst target right now?
+        data_sources:
+          tables:
+          - identifier: ${var.catalog}.gold.analyst_events
+            column_configs:
+            - column_name: event_type
+              enable_format_assistance: true
+              enable_entity_matching: true
+            - column_name: ticker
+              enable_format_assistance: true
+              enable_entity_matching: true
+          - identifier: ${var.catalog}.gold.market_daily
+          - identifier: ${var.catalog}.gold.ticker_daily
+            column_configs:
+            - column_name: ticker
+              enable_format_assistance: true
+              enable_entity_matching: true
+          - identifier: ${var.catalog}.metrics.analyst_activity
+          - identifier: ${var.catalog}.metrics.market_breadth
+          - identifier: ${var.catalog}.metrics.stock_performance
+          - identifier: ${var.catalog}.ref.watchlist
+            column_configs:
+            - column_name: asset_type
+              enable_format_assistance: true
+              enable_entity_matching: true
+            - column_name: company_name
+              enable_format_assistance: true
+              enable_entity_matching: true
+            - column_name: ticker
+              enable_format_assistance: true
+              enable_entity_matching: true
+        instructions:
+          text_instructions:
+          - id: cbde2df6a7c89370edc449dc5705d30c
+            content:
+            - |
+              ## Where to look
+              - For standard numbers (returns over a period, win rate, volatility, upside, advance/decline ratio,
+                share of up days, target raises and cuts) query the metric views in the metrics schema with
+                MEASURE(<measure>) and GROUP BY the dimensions. Never SELECT * from a metric view.
+              - For row-level facts (a stock's close or return on a given day, the top gainer on a day, the text of
+                an analyst change) use the gold tables. ticker_daily is one row per stock per trading day;
+                market_daily is one row per trading day for the whole watchlist; analyst_events is one row per change.
+              - Company names and asset types (stock or etf) are in ref.watchlist; use its latest ds only.
+              - When a question asks which day or when something happened to a stock (its best or worst day, its
+                close on a date), answer from the rows of gold.ticker_daily and return ds. Measures such as
+                worst_day_return give the value but not the date.
+
+              ## Dates
+              - ds is a STRING 'YYYY-MM-DD'. In ticker_daily and market_daily it is the trading date. In
+                analyst_events it is the day our daily snapshot saw the change, not when the analyst published it.
+              - "Latest", "today" or "right now" means the latest ds in the table, not current_date(): there is no
+                row for weekends, holidays or today before the evening run.
+              - "Last N trading days" means the last N distinct ds values. "This week" or "this month" means the
+                trading_week or trading_month of the latest ds.
+
+              ## Numbers
+              - Returns, volatility, upside and change_pct are ratios: 0.012 means +1.2%. Show them as percentages
+                with one or two decimals.
+              - The first trading day of history has no returns (NULL), so market_daily shows no advancers,
+                decliners or top gainer for it. Leave such days out of rankings and day-by-day lists of returns.
+              - compounded_return is per ticker: group it by ticker or company. For a group of stocks use
+                avg_return_1d instead.
+              - Prices are in USD.
+
+              ## Analyst data
+              - Analyst columns are as of each trading day (the latest snapshot on or before it), so there is no
+                look-ahead. ETFs (SPY, QQQ) have no analyst data; that is expected, not missing data.
+              - If analyst results are empty, say that analyst history starts with the first daily snapshot and
+                changes need two snapshots, rather than saying nothing happened.
+
+              ## Scope
+              - The data covers about 20 watchlist tickers, daily, from Yahoo Finance. If a question is about other
+                tickers, the whole market, intraday moves, forecasts or advice, say plainly that this space can't
+                answer it and suggest the closest question it can answer.
+              - Never give investment advice or predictions; describe what happened.
+
+              ## What the metric views can't answer
+              - metrics.stock_performance: Forecasts (will NVDA go up?): history only. Stocks outside the ~20-ticker watchlist. Intraday moves; the finest grain is one trading day. Whether an analyst change moved the price afterwards (no event-to-forward-return measure yet). Analyst data before the job's first daily snapshot (analyst history can't be backfilled).
+              - metrics.market_breadth: Breadth of the whole market or of an index; only the ~20-ticker watchlist. Per-stock detail: use metrics.stock_performance. Forecasts: history only.
+              - metrics.analyst_activity: Which analyst or firm made a change, or individual ratings; only aggregate targets and consensus. When an analyst published a change; only the day our snapshot saw it. Changes before the job's first two daily snapshots.
+          example_question_sqls:
+          - id: 0a1ff476e856c466f08da1e37cdbbca1
+            question:
+            - On which days did the most stocks trade unusual volume?
+            sql:
+            - |
+              SELECT ds, unusual_volume_count, round(avg_return_1d, 4) AS avg_return
+              FROM ${var.catalog}.gold.market_daily
+              ORDER BY unusual_volume_count DESC
+              LIMIT 5
+          - id: 0b3380d511b093d654baedace00dec82
+            question:
+            - Which stocks had their price target raised the most this month?
+            sql:
+            - |
+              SELECT ticker, count(*) AS raises, round(sum(change_pct), 3) AS total_change
+              FROM ${var.catalog}.gold.analyst_events
+              WHERE event_type = 'target_raised' AND ds >= date_format(trunc(current_date(), 'MM'), 'yyyy-MM-dd')
+              GROUP BY ticker
+              ORDER BY total_change DESC
+          - id: 190168fed4230dea38f622585cf83805
+            question:
+            - Which stocks did best over the last 5 trading days?
+            sql:
+            - |
+              SELECT ticker, MEASURE(compounded_return) AS compounded_return, MEASURE(win_rate) AS win_rate
+              FROM ${var.catalog}.metrics.stock_performance
+              WHERE trading_date > (SELECT max(CAST(ds AS DATE)) - INTERVAL 7 DAYS FROM ${var.catalog}.gold.ticker_daily)
+              GROUP BY ALL
+              ORDER BY compounded_return DESC
+          - id: 1fa249edfe3ba51543025afb6b3ec6b3
+            question:
+            - How was breadth each week?
+            sql:
+            - |
+              SELECT trading_week, MEASURE(trading_days) AS days, MEASURE(advance_decline_ratio) AS ad_ratio,
+                     MEASURE(avg_return_1d) AS avg_return
+              FROM ${var.catalog}.metrics.market_breadth
+              GROUP BY ALL
+              ORDER BY trading_week DESC
+          - id: 2454bf9218eb4e978c5edeca1c4f47cd
+            question:
+            - What was each stock's best and worst day this month?
+            sql:
+            - |
+              SELECT ticker, MEASURE(best_day_return) AS best_day, MEASURE(worst_day_return) AS worst_day
+              FROM ${var.catalog}.metrics.stock_performance
+              WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+              GROUP BY ALL
+              ORDER BY best_day DESC
+          - id: 2aaae98556b6f2cea7ae116b5d61e887
+            question:
+            - Which stocks had targets cut, and by how much?
+            sql:
+            - |
+              SELECT ticker, MEASURE(target_cuts) AS cuts, MEASURE(avg_change_pct) AS avg_change
+              FROM ${var.catalog}.metrics.analyst_activity
+              WHERE event_type = 'target_cut'
+              GROUP BY ALL
+              ORDER BY avg_change
+          - id: 363bf9e4da35fd090ee72d3c19cb81db
+            question:
+            - Which stocks have the most upside to the analyst consensus, and how bullish are analysts on them?
+            sql:
+            - |
+              SELECT ticker, close, target_mean, round(upside_vs_close, 3) AS upside, round(consensus_score, 2) AS score,
+                     round(bullish_pct, 2) AS bullish_pct
+              FROM ${var.catalog}.gold.ticker_daily
+              WHERE ds = (SELECT max(ds) FROM ${var.catalog}.gold.ticker_daily) AND upside_vs_close IS NOT NULL
+              ORDER BY upside_vs_close DESC
+          - id: 3f786e8cdef36cd11144cba62b842a74
+            question:
+            - Which weekday is usually best for the watchlist?
+            sql:
+            - |
+              SELECT weekday, MEASURE(avg_return_1d) AS avg_return, MEASURE(up_day_share) AS up_day_share
+              FROM ${var.catalog}.metrics.market_breadth
+              GROUP BY ALL
+              ORDER BY avg_return DESC
+          - id: 404e13eccee86c66878fb127891ffafc
+            question:
+            - How big were the average target changes, by direction?
+            sql:
+            - |
+              SELECT event_type, MEASURE(events) AS events, MEASURE(avg_change_pct) AS avg_change
+              FROM ${var.catalog}.metrics.analyst_activity
+              GROUP BY ALL
+          - id: 506e4f5bcba3620edc2460be705d6022
+            question:
+            - Which stocks do analysts rate highest right now?
+            sql:
+            - |
+              SELECT ticker, company_name, MEASURE(avg_consensus_score) AS consensus_score, MEASURE(avg_upside_vs_close) AS upside
+              FROM ${var.catalog}.metrics.stock_performance
+              WHERE trading_date = (SELECT max(CAST(ds AS DATE)) FROM ${var.catalog}.gold.ticker_daily) AND has_analyst_coverage
+              GROUP BY ALL
+              ORDER BY consensus_score DESC
+          - id: 65721d68b635cfcf5e7b6f4e756c3ab5
+            question:
+            - Which stocks have the most upside to the analyst target right now?
+            sql:
+            - |
+              SELECT ticker, company_name, MEASURE(last_close) AS last_close, MEASURE(avg_upside_vs_close) AS upside
+              FROM ${var.catalog}.metrics.stock_performance
+              WHERE trading_date = (SELECT max(CAST(ds AS DATE)) FROM ${var.catalog}.gold.ticker_daily) AND has_analyst_coverage
+              GROUP BY ALL
+              ORDER BY upside DESC
+          - id: 67905e90276bb6d4f083a834e8acc514
+            question:
+            - Which tickers are tracked right now, and which are ETFs?
+            sql:
+            - |
+              SELECT ticker, company_name, asset_type
+              FROM ${var.catalog}.ref.watchlist
+              WHERE ds = (SELECT max(ds) FROM ${var.catalog}.ref.watchlist) AND is_active
+              ORDER BY asset_type, ticker
+          - id: 6b4034eff5d6fa1812e571a1f3330388
+            question:
+            - What were the best and worst performers over the last 5 trading days?
+            sql:
+            - |
+              SELECT ticker, round(return_5d, 4) AS return_5d, round(volatility_20d, 4) AS volatility_20d
+              FROM ${var.catalog}.gold.ticker_daily
+              WHERE ds = (SELECT max(ds) FROM ${var.catalog}.gold.ticker_daily) AND return_5d IS NOT NULL
+              ORDER BY return_5d DESC
+          - id: 70d631ef2857bf126e699a59710b851e
+            question:
+            - How many analyst target raises and cuts were there per stock this month?
+            sql:
+            - |
+              SELECT ticker, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts
+              FROM ${var.catalog}.metrics.stock_performance
+              WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+              GROUP BY ALL
+              HAVING raises + cuts > 0
+          - id: 77ec8078be8e5be1fc317d32ab666a3e
+            question:
+            - What changed with analysts in the last 7 days?
+            sql:
+            - |
+              SELECT ds, ticker, event_type, description
+              FROM ${var.catalog}.gold.analyst_events
+              WHERE ds >= date_format(date_sub(current_date(), 7), 'yyyy-MM-dd')
+              ORDER BY ds DESC, abs(change_pct) DESC
+          - id: 8a226fff3bb40e68ff6b4b39fcf63401
+            question:
+            - Which stocks had unusual volume on the latest trading day, and how did they move?
+            sql:
+            - |
+              SELECT ticker, round(return_1d, 4) AS return_1d, round(volume_vs_20d, 2) AS volume_vs_20d
+              FROM ${var.catalog}.gold.ticker_daily
+              WHERE ds = (SELECT max(ds) FROM ${var.catalog}.gold.ticker_daily) AND unusual_volume
+              ORDER BY volume_vs_20d DESC
+          - id: 8b1f7ecf1a73f1454d660abfd70b414a
+            question:
+            - How much unusual volume was there each week?
+            sql:
+            - |
+              SELECT trading_week, MEASURE(unusual_volume_count) AS unusual_volume_ticker_days, MEASURE(trading_days) AS days
+              FROM ${var.catalog}.metrics.market_breadth
+              GROUP BY ALL
+              ORDER BY trading_week DESC
+          - id: 9e238ab619819fcb5c30a516ccb2facf
+            question:
+            - What were the best and worst days for the watchlist each month?
+            sql:
+            - |
+              SELECT trading_month, MEASURE(best_day) AS best_day, MEASURE(worst_day) AS worst_day
+              FROM ${var.catalog}.metrics.market_breadth
+              GROUP BY ALL
+              ORDER BY trading_month DESC
+          - id: a1927aec1844ba4ce3be73553f6f916d
+            question:
+            - Which stocks keep trading unusual volume?
+            sql:
+            - |
+              SELECT ticker, MEASURE(unusual_volume_days) AS unusual_volume_days, MEASURE(ticker_days) AS days
+              FROM ${var.catalog}.metrics.stock_performance
+              GROUP BY ALL
+              HAVING unusual_volume_days > 0
+              ORDER BY unusual_volume_days DESC
+          - id: a881f274e29a1407683951a5c3c63a08
+            question:
+            - Which companies got consensus upgrades?
+            sql:
+            - |
+              SELECT company_name, ticker, MEASURE(consensus_upgrades) AS upgrades, MEASURE(consensus_downgrades) AS downgrades
+              FROM ${var.catalog}.metrics.analyst_activity
+              GROUP BY ALL
+              HAVING upgrades > 0
+              ORDER BY upgrades DESC
+          - id: aab1c50ed87d1271c22635498de4c03b
+            question:
+            - Which stocks had the most net target raises this month?
+            sql:
+            - |
+              SELECT ticker, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts,
+                     MEASURE(net_target_revisions) AS net
+              FROM ${var.catalog}.metrics.analyst_activity
+              WHERE event_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+              GROUP BY ALL
+              ORDER BY net DESC
+          - id: ace4961262cf65d687c6b6c1e98a0238
+            question:
+            - Was the average stock up each week, or did one big mover skew it?
+            sql:
+            - |
+              SELECT trading_week, MEASURE(avg_return_1d) AS avg_return, MEASURE(avg_median_return_1d) AS avg_median_return
+              FROM ${var.catalog}.metrics.market_breadth
+              GROUP BY ALL
+              ORDER BY trading_week DESC
+          - id: b310b8a154f49ab7fb8865cddb8f830b
+            question:
+            - How many stocks had any analyst change this month?
+            sql:
+            - |
+              SELECT MEASURE(tickers_with_events) AS tickers, MEASURE(events) AS events
+              FROM ${var.catalog}.metrics.analyst_activity
+              WHERE event_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+          - id: b8c0161d4c0185f737e402333993fa1e
+            question:
+            - Was analyst sentiment improving or worsening each week?
+            sql:
+            - |
+              SELECT event_week, MEASURE(consensus_upgrades) AS upgrades, MEASURE(consensus_downgrades) AS downgrades,
+                     MEASURE(net_target_revisions) AS net_target_revisions
+              FROM ${var.catalog}.metrics.analyst_activity
+              GROUP BY ALL
+              ORDER BY event_week DESC
+          - id: c2dae2a91a6056bd95f172eae688287a
+            question:
+            - How many analyst targets were raised vs cut this month?
+            sql:
+            - |
+              SELECT MEASURE(targets_raised) AS raised, MEASURE(targets_cut) AS cut
+              FROM ${var.catalog}.metrics.market_breadth
+              WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+          - id: e2f8fa828a410c489a170536ee31aec5
+            question:
+            - How often does each stock close up?
+            sql:
+            - |
+              SELECT ticker, MEASURE(win_rate) AS win_rate, MEASURE(up_days) AS up_days, MEASURE(ticker_days) AS days
+              FROM ${var.catalog}.metrics.stock_performance
+              GROUP BY ALL
+              ORDER BY win_rate DESC
+          - id: e7800e297b96dbea16d39786da2ff12d
+            question:
+            - What share of days were up days each month?
+            sql:
+            - |
+              SELECT trading_month, MEASURE(trading_days) AS days, MEASURE(up_day_share) AS up_day_share
+              FROM ${var.catalog}.metrics.market_breadth
+              GROUP BY ALL
+              ORDER BY trading_month DESC
+          - id: eaca7684ea972fad405f096a91f27dcd
+            question:
+            - How did the watchlist do on each of the last 10 trading days?
+            sql:
+            - |
+              SELECT ds, advancers, decliners, round(avg_return_1d, 4) AS avg_return, top_gainer, top_loser
+              FROM ${var.catalog}.gold.market_daily
+              ORDER BY ds DESC
+              LIMIT 10
+          - id: ee492d7b9978bd20622f3162269308be
+            question:
+            - Do stocks do better or worse on unusual-volume days?
+            sql:
+            - |
+              SELECT unusual_volume, MEASURE(ticker_days) AS days, MEASURE(avg_return_1d) AS avg_return,
+                     MEASURE(win_rate) AS win_rate
+              FROM ${var.catalog}.metrics.stock_performance
+              WHERE asset_type = 'stock'
+              GROUP BY ALL
+          - id: fb172ac9fe4d4699454b2f0b2ea0a63c
+            question:
+            - How volatile were stocks vs ETFs this month?
+            sql:
+            - |
+              SELECT asset_type, MEASURE(avg_volatility_20d) AS avg_volatility_20d, MEASURE(avg_return_1d) AS avg_return_1d
+              FROM ${var.catalog}.metrics.stock_performance
+              WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+              GROUP BY ALL
+        benchmarks:
+          questions:
+          - id: 0e3937531726e616345e1d888cd3fff5
+            question:
+            - What was the advance/decline ratio in the most recent trading week?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT MEASURE(advance_decline_ratio) AS advance_decline_ratio
+                FROM ${var.catalog}.metrics.market_breadth
+                WHERE trading_week = (SELECT max(CAST(DATE_TRUNC('WEEK', ds) AS DATE)) FROM ${var.catalog}.gold.market_daily)
+          - id: 0f14f0c01eea281857ef7ba12ae8f25e
+            question:
+            - Compare the average daily return of stocks and ETFs.
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT asset_type, MEASURE(avg_return_1d) AS avg_return_1d
+                FROM ${var.catalog}.metrics.stock_performance
+                GROUP BY ALL
+          - id: 2da4f02025fc2bb94ee98834ac13e852
+            question:
+            - What's NVDA's win rate?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT MEASURE(win_rate) AS win_rate
+                FROM ${var.catalog}.metrics.stock_performance
+                WHERE ticker = 'NVDA'
+          - id: 40d7ced8696d21dc561f6ccdbd348f2d
+            question:
+            - Which weekday has the highest average return?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT weekday, MEASURE(avg_return_1d) AS avg_return_1d
+                FROM ${var.catalog}.metrics.market_breadth
+                GROUP BY ALL
+                ORDER BY avg_return_1d DESC
+                LIMIT 1
+          - id: 513cf5697d5fc89227fcb4832d5056ad
+            question:
+            - How many tickers do we track, split by stocks and ETFs?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT asset_type, count(*) AS tickers
+                FROM ${var.catalog}.ref.watchlist
+                WHERE ds = (SELECT max(ds) FROM ${var.catalog}.ref.watchlist)
+                GROUP BY asset_type
+          - id: 7db0677cef9f10a648f83253f411ef6c
+            question:
+            - Which stock had the single worst day, and when?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT ticker, ds, return_1d
+                FROM ${var.catalog}.gold.ticker_daily
+                WHERE return_1d IS NOT NULL
+                ORDER BY return_1d
+                LIMIT 1
+          - id: 9e26a11a70da09099d0acd379e784a76
+            question:
+            - On how many days did every stock in the watchlist fall?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT count(*) AS days
+                FROM ${var.catalog}.gold.market_daily
+                WHERE decliners = tickers
+          - id: a770be33f7e4475b6c02f49c8699e2ec
+            question:
+            - What's the best performing stock over the whole period?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT ticker, MEASURE(compounded_return) AS compounded_return
+                FROM ${var.catalog}.metrics.stock_performance
+                GROUP BY ALL
+                ORDER BY compounded_return DESC
+                LIMIT 1
+          - id: b29623ef8f48e1b0366bbd83b823fada
+            question:
+            - How many analyst target raises have there been in total?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT MEASURE(target_raises) AS target_raises
+                FROM ${var.catalog}.metrics.analyst_activity
+          - id: c9552b1183ff586f7e2316c515c5874e
+            question:
+            - Which stocks traded more than twice their usual volume, and on which days?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT ticker, ds
+                FROM ${var.catalog}.gold.ticker_daily
+                WHERE unusual_volume
+                ORDER BY ds, ticker
+          - id: da124e7ffe7b3228740a1b0e5d20c82a
+            question:
+            - Which stock is the most volatile right now?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT ticker, volatility_20d
+                FROM ${var.catalog}.gold.ticker_daily
+                WHERE ds = (SELECT max(ds) FROM ${var.catalog}.gold.ticker_daily)
+                ORDER BY volatility_20d DESC
+                LIMIT 1
+          - id: dc9c95dbc3e8f3e7e648044bc128c6ab
+            question:
+            - Show the watchlist's median daily return for each trading day.
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT trading_date, MEASURE(avg_median_return_1d) AS median_return_1d
+                FROM ${var.catalog}.metrics.market_breadth
+                GROUP BY ALL
+                ORDER BY trading_date
+          - id: ddd344031a1fb31f5184b01d096dddd1
+            question:
+            - Who was the top gainer on each trading day?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT ds, top_gainer, top_gainer_return
+                FROM ${var.catalog}.gold.market_daily
+                WHERE top_gainer IS NOT NULL
+                ORDER BY ds
+          - id: e2b0252e1cdcd5bbb3bda1bb7edb190d
+            question:
+            - What did Tesla close at on the latest trading day?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT close
+                FROM ${var.catalog}.gold.ticker_daily
+                WHERE ticker = 'TSLA' AND ds = (SELECT max(ds) FROM ${var.catalog}.gold.ticker_daily)
+          - id: fd6c844dc788493c4d336ceaa3eba5b6
+            question:
+            - Show Apple's 5-day return on each trading day.
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT ds, return_5d
+                FROM ${var.catalog}.gold.ticker_daily
+                WHERE ticker = 'AAPL' AND return_5d IS NOT NULL
+                ORDER BY ds
+      permissions:
+      - group_name: users
+        level: CAN_RUN

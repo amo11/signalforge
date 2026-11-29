@@ -18,6 +18,7 @@ Every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). The same descrip
 | [`gold.ticker_daily`](#goldticker_daily) | one row per ticker per trading day | the trading date (exchange-local, America/New_York) |
 | [`quarantine.silver_rejects`](#quarantinesilver_rejects) | one row per rejected source row per failed rule | the ds of the rejected source row (same meaning as in the source table) |
 | [`ops.dq_results`](#opsdq_results) | one row per rule per silver table per run | the run date (America/New_York) |
+| [`ops.genie_eval_results`](#opsgenie_eval_results) | one row per benchmark question per evaluation run | the run date (America/New_York) |
 | [`ops.ingest_log`](#opsingest_log) | one row per ticker per job run | the run date (America/New_York), i.e. the job's ds parameter |
 
 **Metric views** (schema `metrics`, views, so no `ds` partitions of their own): dimensions and measures defined once in Unity Catalog. Query them with `MEASURE(<measure>)` and `GROUP BY` the dimensions you want.
@@ -801,6 +802,67 @@ SELECT table_name, rule, action, checked_rows, failed_rows, passed
 FROM ops.dq_results
 WHERE batch_id = (SELECT max_by(batch_id, run_ts) FROM ops.dq_results)
 ORDER BY passed, table_name, rule
+```
+
+</details>
+
+## `ops.genie_eval_results`
+
+Every answer the Genie agent gave to its benchmark questions, graded by Databricks against the reference SQL in genie/space.yml. One row per question per evaluation run. Use it to track the agent's accuracy over time and to see which questions it gets wrong, and how.
+
+| | |
+|---|---|
+| **Grain** | one row per benchmark question per evaluation run |
+| **`ds` means** | the run date (America/New_York) |
+| **Primary key** | `eval_run_id, question_id` |
+| **Refresh** | append-only; every run of the signalforge_genie_benchmarks job adds rows |
+| **Source** | the genie_benchmarks job (Genie benchmark evaluation API) |
+| **Tags** | `contains_pii=false`, `domain=agent_quality`, `layer=ops`, `refresh=per_run`, `source=signalforge` |
+
+**Watch out**
+
+- Only assessment = GOOD counts as correct. BAD means Genie's result differed from the reference result; NEEDS_REVIEW means Databricks couldn't decide automatically.
+- Grading compares results, not SQL text: different but equivalent SQL is GOOD.
+- Both sides run on the data of the day, so a question can flip when the data changes; look at the trend, not one run.
+
+**Joins**
+
+- ops.genie_eval_results ON question_id across runs to follow one question over time
+
+| Column | Description | Unit / values | Example |
+|---|---|---|---|
+| `run_ts` | When the benchmark job started. | timestamp UTC |  |
+| `eval_run_id` 🔑 | Id of the Genie evaluation run. |  |  |
+| `space_id` | Id of the Genie space that was evaluated (differs between dev and prod). |  |  |
+| `question_id` 🔑 | Id of the benchmark question, stable across runs while its text is unchanged. |  |  |
+| `question` | The benchmark question as asked. |  | `Which stock had the single worst day, and when?` |
+| `assessment` | Databricks' grade of Genie's answer. | GOOD, BAD, NEEDS_REVIEW |  |
+| `reasons` | Why an answer was not GOOD, comma-separated. |  | `RESULT_MISSING_COLUMNS, LLM_JUDGE_INCORRECT_TABLE_OR_FIELD_USAGE` |
+| `expected_sql` | Reference SQL from genie/space.yml, with the catalog filled in. |  |  |
+| `genie_sql` | The SQL Genie generated for the question. |  |  |
+| `ds` | Run date, daily partition, YYYY-MM-DD. |  | `2026-11-30` |
+
+<details><summary><b>Q:</b> How accurate was the Genie agent on each run?</summary>
+
+```sql
+SELECT ds, eval_run_id, count_if(assessment = 'GOOD') AS correct, count(*) AS questions,
+       round(count_if(assessment = 'GOOD') / count(*), 2) AS accuracy
+FROM ops.genie_eval_results
+GROUP BY ds, eval_run_id
+ORDER BY min(run_ts) DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which benchmark questions does Genie get wrong most often, and why?</summary>
+
+```sql
+SELECT question, count_if(assessment <> 'GOOD') AS misses, count(*) AS runs,
+       max_by(reasons, run_ts) AS latest_reasons
+FROM ops.genie_eval_results
+GROUP BY question
+HAVING misses > 0
+ORDER BY misses DESC
 ```
 
 </details>
