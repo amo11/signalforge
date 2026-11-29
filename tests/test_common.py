@@ -49,3 +49,15 @@ def test_assert_unique_catches_duplicate_grain():
         assert_unique(pd.concat([ok, ok.head(1)]), ["ds", "ticker"])
     with pytest.raises(ValueError):
         assert_unique(ok, ["ticker"])  # grain must include ds
+
+
+from signalforge.common.partitions import keep_predicate  # noqa: E402
+
+
+def test_keep_predicate_scopes_to_partitions_and_failed_tickers():
+    assert keep_predicate(["2026-11-24", "2026-11-25"], ["TSLA", "BRK.B", "TSLA"]) == (
+        "ds IN ('2026-11-24', '2026-11-25') AND ticker IN ('BRK.B', 'TSLA')")
+    with pytest.raises(ValueError):
+        keep_predicate(["2026-11-24"], [])
+    with pytest.raises(ValueError):
+        keep_predicate(["2026-11-24"], ["TSLA'); DROP TABLE x; --"])

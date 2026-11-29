@@ -75,6 +75,9 @@ def test_missing_analyst_data_keeps_prices():
     assert res.log[0]["status"] == "ok" and "targets" in res.log[0]["error"]
     prices, targets, _ = res.frames()
     assert len(prices) == 1 and targets.empty
+    # the targets call errored -> only that table keeps SPY's old rows. Recs came back
+    # empty without an error, which is "no data", not a failure, so nothing is kept there.
+    assert res.failed == {"prices": [], "targets": ["SPY"], "recs": []}
 
 
 def test_one_bad_ticker_is_logged_not_fatal():
@@ -83,3 +86,5 @@ def test_one_bad_ticker_is_logged_not_fatal():
     assert status == {"TSLA": "ok", "BAD": "fail"}
     prices, targets, _ = res.frames()
     assert len(prices) == 1 and len(targets) == 1
+    # a price failure means the ticker failed for every table
+    assert res.failed == {"prices": ["BAD"], "targets": ["BAD"], "recs": ["BAD"]}

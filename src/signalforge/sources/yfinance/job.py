@@ -51,7 +51,8 @@ if fail_pct > args.max_fail_pct:
                        f"nothing written: {failed}")
 
 prices, targets, recs = res.frames()
-run.replace_partitions(prices, "bronze.yf_daily_prices", ["ds", "ticker"])
-run.replace_partitions(targets, "bronze.yf_price_targets", ["ds", "ticker"])
-run.replace_partitions(recs, "bronze.yf_recommendations", ["ds", "ticker", "period"])
+# Tickers whose fetch failed keep their existing rows in the replaced partitions.
+run.replace_partitions(prices, "bronze.yf_daily_prices", ["ds", "ticker"], keep=res.failed["prices"])
+run.replace_partitions(targets, "bronze.yf_price_targets", ["ds", "ticker"], keep=res.failed["targets"])
+run.replace_partitions(recs, "bronze.yf_recommendations", ["ds", "ticker", "period"], keep=res.failed["recs"])
 print("done")
