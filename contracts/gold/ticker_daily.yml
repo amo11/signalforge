@@ -1,0 +1,137 @@
+table: gold.ticker_daily
+description: >
+  Everything about one stock on one trading day in a single row: price and returns over 1, 5
+  and 20 days, volatility, unusual volume, the analyst targets and consensus as known that
+  day, upside to the target, and flags for what changed. The default table for questions
+  about stocks.
+grain: one row per ticker per trading day
+ds: the trading date (exchange-local, America/New_York)
+refresh: daily, task build_gold of the signalforge_yfinance_daily job, after build_silver; rebuilds from the earliest changed silver ds onward
+source: silver.daily_prices, with silver.analyst_targets and silver.analyst_consensus joined as of each trading day
+primary_key: [ds, ticker]
+tags:
+  layer: gold
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - "Analyst columns are AS OF the trading day: the latest snapshot on or before ds (within 30 days), never a later one. NULL when there was no snapshot yet (e.g. before the job's first run) or for ETFs."
+  - "target_raised / target_cut / consensus_improved / consensus_worsened are true only on the day the new snapshot arrived, so counting them over days counts changes."
+  - "Returns use adj_close; upside_vs_close uses the unadjusted close of that day."
+joins:
+  - "gold.analyst_events ON ticker AND ds for the description of each change"
+  - "gold.market_daily ON ds for the whole-watchlist view of that day"
+  - "ref.watchlist ON ticker (latest ds) for company name and asset type"
+lineage: silver
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: NVDA
+  close:
+    description: Unadjusted closing price that day.
+    unit: USD
+  adj_close:
+    description: Close adjusted for splits and dividends.
+    unit: USD
+  volume:
+    description: Shares traded that day.
+    unit: shares
+  return_1d:
+    description: 1-day return on adj_close. 0.012 = +1.2%.
+    unit: ratio
+  return_5d:
+    description: Return over the last 5 trading days, adj_close / adj_close 5 rows earlier - 1.
+    unit: ratio
+  return_20d:
+    description: Return over the last 20 trading days (about one month).
+    unit: ratio
+  volatility_20d:
+    description: Standard deviation of the daily returns over the last 20 trading days.
+    unit: ratio
+  range_pct:
+    description: Intraday range relative to the close, (high - low) / close.
+    unit: ratio
+  volume_vs_20d:
+    description: Volume divided by its 20-day average. 2.0 = twice the usual volume.
+    unit: ratio
+  targets_snapshot_ds:
+    description: ds of the analyst-target snapshot used for this row (on or before ds).
+    example: "2026-11-30"
+  target_low:
+    description: Lowest analyst 12-month price target as of this day.
+    unit: USD
+  target_mean:
+    description: Mean analyst 12-month price target (the consensus target) as of this day.
+    unit: USD
+  target_high:
+    description: Highest analyst 12-month price target as of this day.
+    unit: USD
+  upside_vs_close:
+    description: Upside from this day's close to the consensus target, target_mean / close - 1.
+    unit: ratio
+  target_spread_pct:
+    description: Analyst disagreement, (target_high - target_low) / target_mean.
+    unit: ratio
+  consensus_snapshot_ds:
+    description: ds of the recommendation snapshot used for this row (on or before ds).
+    example: "2026-11-30"
+  consensus_score:
+    description: Current-month analyst consensus, 1 = strong buy ... 5 = strong sell. Lower is more bullish.
+    unit: score 1-5
+  bullish_pct:
+    description: Share of analysts at buy or strong buy (current month).
+    unit: ratio
+  total_analysts:
+    description: Number of analysts covering the stock (current month).
+    unit: analysts
+  unusual_volume:
+    description: True when volume_vs_20d is at least 2.
+  target_raised:
+    description: True on the day a new snapshot shows a higher consensus target than the previous one.
+  target_cut:
+    description: True on the day a new snapshot shows a lower consensus target than the previous one.
+  consensus_improved:
+    description: True on the day the consensus score fell (more bullish) versus the previous snapshot.
+  consensus_worsened:
+    description: True on the day the consensus score rose (more bearish) versus the previous snapshot.
+  ds:
+    description: Trading date, daily partition, YYYY-MM-DD.
+    example: "2026-11-27"
+quality:
+  - name: no_lookahead_targets
+    check: targets_snapshot_ds IS NULL OR targets_snapshot_ds <= ds
+    action: fail
+    description: A trading day may only use analyst targets known on or before it; anything later is look-ahead bias.
+  - name: no_lookahead_consensus
+    check: consensus_snapshot_ds IS NULL OR consensus_snapshot_ds <= ds
+    action: fail
+    description: Same rule for the recommendation snapshot.
+  - name: has_price
+    check: adj_close > 0 AND close > 0
+    action: fail
+    description: Every gold row must carry a valid price.
+  - name: plausible_return_20d
+    check: return_20d IS NULL OR abs(return_20d) < 1
+    action: warn
+    description: A move over 100% in a month is rare and worth a look; kept but counted.
+example_questions:
+  - question: Which stocks had unusual volume on the latest trading day, and how did they move?
+    sql: |
+      SELECT ticker, round(return_1d, 4) AS return_1d, round(volume_vs_20d, 2) AS volume_vs_20d
+      FROM gold.ticker_daily
+      WHERE ds = (SELECT max(ds) FROM gold.ticker_daily) AND unusual_volume
+      ORDER BY volume_vs_20d DESC
+  - question: Which stocks have the most upside to the analyst consensus, and how bullish are analysts on them?
+    sql: |
+      SELECT ticker, close, target_mean, round(upside_vs_close, 3) AS upside, round(consensus_score, 2) AS score,
+             round(bullish_pct, 2) AS bullish_pct
+      FROM gold.ticker_daily
+      WHERE ds = (SELECT max(ds) FROM gold.ticker_daily) AND upside_vs_close IS NOT NULL
+      ORDER BY upside_vs_close DESC
+  - question: What were the best and worst performers over the last 5 trading days?
+    sql: |
+      SELECT ticker, round(return_5d, 4) AS return_5d, round(volatility_20d, 4) AS volatility_20d
+      FROM gold.ticker_daily
+      WHERE ds = (SELECT max(ds) FROM gold.ticker_daily) AND return_5d IS NOT NULL
+      ORDER BY return_5d DESC

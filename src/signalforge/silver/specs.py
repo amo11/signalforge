@@ -1,25 +1,15 @@
 """One spec per silver table: where it comes from and how it is built.
 
-`transform(good_view, ds_pred, lineage)` returns a SELECT over the quality-checked source rows
+`transform(good_view, ds_pred, lineage, catalog)` returns a SELECT over the quality-checked source rows
 (which include `lookback_days` of history before the rebuilt partitions) producing exactly the
 silver table's columns. Divisions use try_divide (serverless runs with ANSI SQL on).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable
+from signalforge.common.spec import Spec
 
 
-@dataclass(frozen=True)
-class Spec:
-    table: str                       # silver.<name>
-    source: str                      # bronze.<name>
-    row_key: str                     # SQL expr identifying a source row inside its ds
-    lookback_days: int               # history needed before the first rebuilt ds
-    transform: Callable[[str, str, str], str]
-
-
-def _daily_prices(good: str, ds_pred: str, lineage: str) -> str:
+def _daily_prices(good: str, ds_pred: str, lineage: str, catalog: str = "") -> str:
     return f"""
 WITH w AS (
   SELECT *,
@@ -37,7 +27,7 @@ SELECT ticker, open, high, low, close, adj_close, volume, prev_adj_close,
 FROM w WHERE {ds_pred}"""
 
 
-def _analyst_targets(good: str, ds_pred: str, lineage: str) -> str:
+def _analyst_targets(good: str, ds_pred: str, lineage: str, catalog: str = "") -> str:
     return f"""
 WITH w AS (
   SELECT *,
@@ -60,7 +50,7 @@ SELECT ticker, current_price, target_low, target_mean, target_median, target_hig
 FROM w WHERE {ds_pred}"""
 
 
-def _analyst_consensus(good: str, ds_pred: str, lineage: str) -> str:
+def _analyst_consensus(good: str, ds_pred: str, lineage: str, catalog: str = "") -> str:
     total = "(strong_buy + buy + hold + sell + strong_sell)"
     return f"""
 SELECT ticker, period,

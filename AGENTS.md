@@ -26,25 +26,29 @@ Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Sch
 - **`ds` means different things per table**: trading date for prices, snapshot (run) date for
   analyst tables, run date for `ops.ingest_log`. Check the contract before joining.
 - **Writes replace whole ds partitions** (`INSERT … REPLACE WHERE ds …`): bronze through
-  `RunContext.replace_partitions`, silver in `silver/job.py`. Never MERGE or plain-append data
+  `RunContext.replace_partitions`, silver and gold in `common/build.py`. Never MERGE or plain-append data
   tables; only the `ops` logs (`ingest_log`, `dq_results`) are append-only.
 - Check failures **before** writing; failed tickers keep their rows (`keep=`). See README → Fault tolerance.
 - Daily jobs never create objects. DDL lives in `sources/<name>/tables.py`,
-  `silver/tables.py` or `setup/shared_tables.py` (all listed in `setup/registry.py`) and is
+  `silver/tables.py`, `gold/tables.py` or `setup/shared_tables.py` (all listed in `setup/registry.py`) and is
   applied by the one-time `setup` job.
-- **Analyze silver, not bronze.** Silver is quality-checked and has the derived measures.
+- **Answer questions from gold first** (`gold.ticker_daily`, `gold.analyst_events`, `gold.market_daily`), then silver. Never bronze for analysis.
+- **Gold joins analyst data as of each trading day** (latest snapshot on or before ds); never join a later snapshot (look-ahead). `fail` rules enforce it.
 - **Data quality rules live in the contracts** (`quality:`): `quarantine` rules run on source rows
-  (failures go to `quarantine.silver_rejects` with the rule name), `warn` rules on output rows.
-  Every rule's counts land in `ops.dq_results`; a rule rejecting > 20% of rows stops the write.
-- Silver rebuilds from the earliest bronze ds that changed (change detection on `_ingest_ts` vs
-  `_built_ts`), so later partitions that depend on earlier ones stay correct.
+  (failures go to `quarantine.silver_rejects` with the rule name), `warn` and `fail` rules on output
+  rows. Every rule's counts land in `ops.dq_results`; a quarantine rule rejecting > 20% of rows or
+  any `fail` failure stops that table's write.
+- Silver and gold rebuild from the earliest source ds that changed (change detection on the source
+  timestamp vs `_built_ts`, plus secondary inputs), so dependent later partitions stay correct.
 
 ## Adding or changing a table
 1. DDL (structure only, no comments) in `tables.py` / `shared_tables.py`, registered in `setup/registry.py`.
 2. A contract in `contracts/<schema>/<table>.yml`: description, grain, `ds`, refresh, source,
    primary key, tags (`layer`, `domain`, `source`, `refresh`, `contains_pii`), **every column**
    with description and unit, caveats, joins, at least one example question with SQL.
-   Silver tables also need `quality:` rules (at least one `quarantine` rule) and a spec in `silver/specs.py`.
+   Silver tables also need `quality:` rules (at least one `quarantine` rule) and a spec in `silver/specs.py`;
+   gold tables need `quality:` rules (usually `fail`/`warn`) and a spec in `gold/specs.py`, listed after the
+   gold tables they read.
 3. Regenerate the dictionary: `uv run python src/signalforge/metadata/dictionary.py`.
 4. `uv run pytest`. CI fails if a contract is missing, incomplete, disagrees with the DDL, or
    the dictionary is stale.
@@ -61,7 +65,7 @@ databricks bundle validate -t dev -p <profile>
 databricks bundle deploy   -t dev -p <profile>
 databricks bundle run setup          -t dev -p <profile>
 databricks bundle run yfinance_daily -t dev -p <profile> --params period=7d
-databricks bundle run yfinance_daily -t dev -p <profile> --only silver           # rebuild silver only
+databricks bundle run yfinance_daily -t dev -p <profile> --only build_silver,build_gold   # rebuild derived layers
 databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=true
 ```
 

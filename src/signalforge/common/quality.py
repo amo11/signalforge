@@ -1,8 +1,10 @@
 """SQL builders for the data quality rules declared in contracts (pure, unit-tested).
 
 A rule is {name, check, action}: `check` is a SQL boolean that is TRUE for a good row. NULL
-counts as a failure. `quarantine` rules run on the source rows (failing rows are set aside
-with the reason); `warn` rules run on the output rows (counted, rows kept).
+counts as a failure.
+  quarantine  runs on the source rows; failing rows are set aside with the reason.
+  warn        runs on the output rows; failures are counted, rows are kept.
+  fail        runs on the output rows; any failure means the table is not written.
 """
 from __future__ import annotations
 
@@ -58,16 +60,16 @@ def counts_select(quality: list[dict], action: str, view: str, ds_pred: str) -> 
     return f"SELECT count(*) AS checked{fails} FROM {_safe(view)} WHERE {ds_pred}"
 
 
-def stale_from_sql(catalog: str, source: str, table: str) -> str:
-    """Earliest bronze ds whose data is newer than what silver (or its quarantine) last built.
+def stale_from_sql(catalog: str, source: str, table: str, source_ts: str = "_ingest_ts") -> str:
+    """Earliest source ds whose data is newer than what the target (or its quarantine) last built.
 
-    Silver rebuilds every partition from there on, because later rows depend on earlier ones
-    (previous close, 20-day volume, previous snapshot). NULL = silver is up to date.
+    The target rebuilds every partition from there on, because later rows depend on earlier
+    ones (previous close, 20-day windows, previous snapshot). NULL = up to date.
     """
-    for x in (catalog, source, table):
+    for x in (catalog, source, table, source_ts):
         _safe(x)
     return f"""
-WITH b AS (SELECT ds, max(_ingest_ts) AS ts FROM {catalog}.{source} GROUP BY ds),
+WITH b AS (SELECT ds, max({source_ts}) AS ts FROM {catalog}.{source} GROUP BY ds),
      s AS (SELECT ds, max(_built_ts) AS ts FROM (
              SELECT ds, _built_ts FROM {catalog}.{table}
              UNION ALL
@@ -81,3 +83,15 @@ def too_many_rejects(checked: int, failed_by_rule: dict[str, int], max_pct: floa
     if checked == 0:
         return []
     return [f"{r}: {n}/{checked}" for r, n in failed_by_rule.items() if 100.0 * n / checked > max_pct]
+
+
+def changed_since_sql(catalog: str, source: str, table: str, source_ts: str = "_built_ts") -> str:
+    """Earliest ds of a secondary source with rows newer than the target's last build.
+
+    Used for inputs whose ds means something else (e.g. analyst snapshots feeding trading-day
+    rows): anything newer than the last build means "rebuild from that ds on".
+    """
+    for x in (catalog, source, table, source_ts):
+        _safe(x)
+    return (f"SELECT min(ds) AS ds FROM {catalog}.{source} WHERE {source_ts} > "
+            f"(SELECT coalesce(max(_built_ts), TIMESTAMP '1970-01-01') FROM {catalog}.{table})")

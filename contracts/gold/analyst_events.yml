@@ -1,0 +1,71 @@
+table: gold.analyst_events
+description: >
+  News-like feed of analyst changes: every time the consensus price target is raised or cut,
+  or the consensus rating improves or worsens, one row with the old and new value, the change
+  and a one-line description. Answers "what changed with analysts this week?".
+grain: one row per ticker per event type per snapshot day
+ds: the snapshot date the change was first seen (America/New_York)
+refresh: daily, task build_gold of the signalforge_yfinance_daily job; rebuilds from the earliest changed silver ds onward
+source: silver.analyst_targets (target_mean changes) and silver.analyst_consensus (current-month consensus_score changes)
+primary_key: [ds, ticker, event_type]
+tags:
+  layer: gold
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - Events exist only from the second snapshot on, because a change needs a previous value.
+  - "change_pct for consensus_score is the relative change of the score; a negative value means more bullish."
+joins:
+  - "gold.ticker_daily ON ticker AND ds for the price context on that day"
+lineage: silver
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: AAPL
+  event_type:
+    description: What changed.
+    values: target_raised, target_cut, consensus_improved, consensus_worsened
+  metric:
+    description: Which measure changed.
+    values: target_mean, consensus_score
+  old_value:
+    description: Value on the previous snapshot (USD for target_mean, 1-5 score for consensus_score).
+  new_value:
+    description: Value on this snapshot (USD for target_mean, 1-5 score for consensus_score).
+  change_pct:
+    description: new_value / old_value - 1.
+    unit: ratio
+  prev_snapshot_ds:
+    description: ds of the previous snapshot the change is measured against.
+    example: "2026-11-27"
+  description:
+    description: One-line human-readable summary of the event, ready to show or quote.
+    example: "AAPL: target raised, target mean 215.00 -> 222.00 (3.3%) since 2026-11-27"
+  ds:
+    description: Snapshot date the change was seen, daily partition, YYYY-MM-DD.
+    example: "2026-11-30"
+quality:
+  - name: real_change
+    check: old_value IS NOT NULL AND new_value IS NOT NULL AND old_value <> new_value
+    action: fail
+    description: An event must compare two known, different values.
+  - name: previous_is_earlier
+    check: prev_snapshot_ds < ds
+    action: fail
+    description: The previous snapshot must be older than the event.
+example_questions:
+  - question: What changed with analysts in the last 7 days?
+    sql: |
+      SELECT ds, ticker, event_type, description
+      FROM gold.analyst_events
+      WHERE ds >= date_format(date_sub(current_date(), 7), 'yyyy-MM-dd')
+      ORDER BY ds DESC, abs(change_pct) DESC
+  - question: Which stocks had their price target raised the most this month?
+    sql: |
+      SELECT ticker, count(*) AS raises, round(sum(change_pct), 3) AS total_change
+      FROM gold.analyst_events
+      WHERE event_type = 'target_raised' AND ds >= date_format(trunc(current_date(), 'MM'), 'yyyy-MM-dd')
+      GROUP BY ticker
+      ORDER BY total_change DESC

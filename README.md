@@ -26,30 +26,28 @@ streaming ingestion · medallion pipelines · Lakeflow orchestration · AI enric
 
 SignalForge turns social chatter about stocks into scored market signals (buzz, bullish/bearish sentiment, crowd price targets), checks them against live prices and analyst targets, and lets anyone query them through a Genie agent.
 
-**Live today:** a daily, ds-partitioned yfinance pipeline for 20 tickers (bronze → quality-checked silver), running in **dev and prod**, deployed by **CI/CD** on every merge to `main`.
+**Live today:** a daily, ds-partitioned yfinance pipeline for 20 tickers (bronze → quality-checked silver → gold answer tables), running in **dev and prod**, deployed by **CI/CD** on every merge to `main`.
 
 ## Index
 1. [Architecture](#architecture)
 2. [What runs today](#what-runs-today)
 3. [Tables](#tables)
 4. [Silver layer](#silver-layer)
-5. [Data quality](#data-quality)
-6. [Agentic tables](#agentic-tables)
-7. [Fault tolerance](#fault-tolerance)
-8. [Dev vs prod](#dev-vs-prod)
-9. [Repo layout](#repo-layout)
-10. [Getting started](#getting-started)
-11. [CI/CD](#cicd)
-12. [Roadmap](#roadmap)
+5. [Gold layer](#gold-layer)
+6. [Data quality](#data-quality)
+7. [Agentic tables](#agentic-tables)
+8. [Fault tolerance](#fault-tolerance)
+9. [Dev vs prod](#dev-vs-prod)
+10. [Repo layout](#repo-layout)
+11. [Getting started](#getting-started)
+12. [CI/CD](#cicd)
+13. [Roadmap](#roadmap)
 
 ## Architecture
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-  <img alt="SignalForge architecture, top down: GitHub and Yahoo Finance on top; the medallion layers down the middle (ingest, bronze, build silver, silver); supporting tables (watchlist, logs, quarantine, quality results) on the right; platform and agentic metadata on the left" src="docs/images/architecture-light.png">
-</picture>
+<img alt="SignalForge architecture, top down: GitHub and Yahoo Finance on top; the medallion layers down the middle (ingest, bronze, build silver, silver, build gold, gold); supporting tables (watchlist, logs, quarantine, quality results) on the right; platform and agentic metadata on the left" src="docs/images/architecture-dark.png">
 
-Read it **top down**. Sources are on top. The **medallion layers run down the middle**: each job step (green pill) sits right above the layer it writes, **bronze** (raw, as fetched) → **silver** (clean, checked, derived), in their metal colors. Gold and then the agent will continue further down. **Supporting tables** sit on the right, next to the step that writes them: the watchlist, the ingest log, quarantine and quality results. The **platform** is on the left: deploy, the one-time setup job, and the agentic metadata it applies to every table. **Blue** is deploy, **purple** is setup and metadata, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
+Read it **top down**. Sources are on top. The **medallion layers run down the middle**: each job step (green pill) sits right above the layer it writes, **bronze** (raw, as fetched) → **silver** (clean, checked, derived) → **gold** (one table per question), in their metal colors. The agent will continue further down. **Supporting tables** sit on the right, next to the step that writes them: the watchlist, the ingest log, quarantine and quality results. The **platform** is on the left: deploy, the one-time setup job, and the agentic metadata it applies to every table. **Blue** is deploy, **purple** is setup and metadata, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
 
 ## What runs today
 
@@ -58,13 +56,14 @@ Read it **top down**. Sources are on top. The **medallion layers run down the mi
 | `setup` · `create_objects` | Once per environment, and after every prod deploy | Creates the catalog, schemas, landing volume and every table (`IF NOT EXISTS`), then grants read-only access to `readers`. |
 | `yfinance_daily` · `watchlist_snapshot` | Daily | Copies `seeds/watchlist.csv` into today's `ref.watchlist` partition. |
 | `yfinance_daily` · `ingest` | Daily, 6:30pm ET Mon–Fri | Fetches prices, analyst price targets and recommendations from yfinance, logs every ticker, and rewrites the matching `ds` partitions. If more than 20% of tickers fail, it writes nothing. |
-| `yfinance_daily` · `silver` | Daily, after ingest | Finds the bronze partitions that changed, applies the quality rules (bad rows → quarantine), builds the silver tables and logs every rule's result. |
+| `yfinance_daily` · `build_silver` | Daily, after ingest | Finds the bronze partitions that changed, applies the quality rules (bad rows → quarantine), builds the silver tables and logs every rule's result. |
+| `yfinance_daily` · `build_gold` | Daily, after build_silver | Rebuilds the changed gold partitions: per-stock daily facts with analyst data joined as of each day, analyst change events, and a whole-watchlist daily summary. |
 
 Backfill any window without changing code. Each trading day is one `ds` partition, rewritten whole:
 ```bash
 databricks bundle run yfinance_daily -t dev -p <profile> --params period=7d
 databricks bundle run yfinance_daily -t dev -p <profile> --params ds=2026-11-20
-databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=true   # rebuild all silver
+databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=true   # rebuild all silver and gold
 ```
 
 ## Tables
@@ -81,10 +80,13 @@ databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=t
 | `silver.analyst_targets` | ticker × day + upside, disagreement, change vs last snapshot | snapshot date | replace partitions |
 | `silver.analyst_consensus` | ticker × calendar month × day + bullish %, 1–5 score | snapshot date | replace partitions |
 | `quarantine.silver_rejects` | rejected source row × failed rule (row as JSON) | ds of the row | replace partitions |
+| `gold.ticker_daily` | ticker × trading day: returns 1/5/20d, volatility, analyst data as of that day, upside, change flags | trading date | replace partitions |
+| `gold.analyst_events` | ticker × change × day: target raised/cut, consensus improved/worsened, with a one-line description | snapshot date | replace partitions |
+| `gold.market_daily` | trading day: breadth, avg/median return, top gainer/loser, unusual volume, targets raised/cut | trading date | replace partitions |
 | `ops.ingest_log` | ticker × run (status, row counts, error) | run date | append-only |
 | `ops.dq_results` | quality rule × table × run (checked, failed) | run date | append-only |
 
-Every bronze row carries `_ingest_ts`, `_batch_id` and `_source`; every silver row `_built_ts` and `_batch_id`. Full column-level reference: [`docs/DATA_DICTIONARY.md`](docs/DATA_DICTIONARY.md).
+Every bronze row carries `_ingest_ts`, `_batch_id` and `_source`; every silver and gold row `_built_ts` and `_batch_id`. Full column-level reference: [`docs/DATA_DICTIONARY.md`](docs/DATA_DICTIONARY.md).
 
 ## Silver layer
 
@@ -97,6 +99,20 @@ Silver turns raw bronze into **clean, typed, quality-checked tables with the der
 | `analyst_consensus` | Real `rec_month` (from bronze's relative `0m`/`-1m`), `total_analysts`, `bullish_pct`, `consensus_score` (1 = strong buy … 5 = strong sell) | "NVDA: 63 analysts, 78% bullish, score 2.1" |
 
 **Incremental and correct.** Each run finds the earliest bronze `ds` whose data is newer than what silver last built (`_ingest_ts` vs `_built_ts`) and rebuilds that partition **and every later one**, because later rows depend on earlier ones (previous close, 20-day volume, previous snapshot). A run with nothing new does nothing; `full_refresh=true` rebuilds everything. Writes are one `REPLACE WHERE` commit per table, like bronze.
+
+## Gold layer
+
+Gold is for **answers, not records**: one table per question people (and the agent) actually ask, built from silver only and keyed by **trading date**, so the snapshot-date and relative-period traps are resolved here once.
+
+| Gold table | Answers | Built from |
+|---|---|---|
+| `ticker_daily` | "How is NVDA doing, and what do analysts think, on any given day?" Returns over 1, 5 and 20 days, 20-day volatility, unusual volume, analyst targets and consensus **as of that day**, upside to the target, and flags for what changed | `silver.daily_prices` + `analyst_targets` + `analyst_consensus` |
+| `analyst_events` | "What changed with analysts this week?" One row per target raise/cut or consensus move, with old → new and a ready-to-quote description | `silver.analyst_targets` + `analyst_consensus` |
+| `market_daily` | "How was the market for our names today?" Advancers vs decliners, average and median return, top gainer and loser, unusual volume, targets raised and cut | `gold.ticker_daily` |
+
+**No look-ahead.** Analyst data is joined **as of** each trading day: the latest snapshot on or before that day (within 30 days), never a later one, and two `fail` rules check it on every run. A backtest or an agent reading `ticker_daily` can never use information that wasn't known yet. Change flags fire only on the day a new snapshot arrives, so counting them counts real changes.
+
+**Same engine as silver.** Silver and gold share one build engine (`common/build.py`): change detection (including secondary inputs, e.g. a new analyst snapshot rebuilds the trading days from its date on), quality rules from the contracts, the quality gate, and one `REPLACE WHERE` commit per table. Each layer only declares its specs.
 
 ## Data quality
 
@@ -114,9 +130,10 @@ quality:
 |---|---|---|---|
 | `quarantine` | source rows, before the transform | kept out of silver and stored in `quarantine.silver_rejects` with the rule name and the full row as JSON | `ops.dq_results` |
 | `warn` | output rows | kept, counted (e.g. a >50% daily move) | `ops.dq_results` |
+| `fail` | output rows | **the table is not written** and the run fails (e.g. gold's no-look-ahead and breadth-adds-up rules) | `ops.dq_results` |
 
 - **Nothing is dropped silently:** every row missing from silver is in quarantine with its reason, and NULL counts as a failure.
-- **Quality gate:** if any quarantine rule rejects more than 20% of rows, that table is **not written** and the run fails; that's an upstream break, not bad luck.
+- **Quality gate:** if any quarantine rule rejects more than 20% of rows, or any `fail` rule fails, that table is **not written** and the run fails; that's a break, not bad luck.
 - **First real catch:** on the first run, `has_analysts` quarantined GME's `-1m` month, which Yahoo returned with zero analysts in every rating.
 
 ## Agentic tables
@@ -165,7 +182,8 @@ The pipeline assumes the source **will** fail: free APIs time out, rate-limit an
 | Re-running any day (retry, backfill) | Same input, same partitions, same result | Idempotent: re-runs and backfills never duplicate |
 | A source row is bad (negative price, high < low, zero analysts) | Kept out of silver and stored in `quarantine.silver_rejects` with the rule; counted in `ops.dq_results` | Bad data never reaches analysis, and nothing disappears without a trace |
 | An upstream break makes many rows bad | A quarantine rule rejecting > 20% stops that silver table **before writing** | Yesterday's good silver stays in place instead of being replaced by a gutted batch |
-| Silver fails or is skipped one day | The next run rebuilds from the earliest bronze `ds` it hasn't built yet | Catches up automatically, and dependent days (returns, 20-day volume) stay correct |
+| A gold row could see the future (an analyst snapshot taken after that trading day) | As-of joins only use snapshots on or before the day; `fail` rules re-check every run and block the write | No look-ahead bias in anything built on gold |
+| Silver or gold fails or is skipped one day | The next run rebuilds from the earliest source `ds` it hasn't built yet | Catches up automatically, and dependent days (returns, 20-day volume) stay correct |
 | A table is missing in an environment | The daily job fails fast and points to the `setup` job | Daily jobs never change the schema by accident |
 | Two prod deploys at once | Queued by the deploy workflow's concurrency group | No racing deploys |
 
@@ -188,13 +206,15 @@ AGENTS.md · CLAUDE.md        instructions for coding agents (CLAUDE.md imports 
 databricks.yml               bundle: dev + prod targets (no workspace URL in git)
 resources/
 ├── setup.job.yml            one-time job, no schedule
-└── yfinance.job.yml         daily job: watchlist_snapshot → ingest → silver
+└── yfinance.job.yml         daily job: watchlist_snapshot → ingest → build_silver → build_gold
 src/signalforge/
 ├── setup/                   create_objects.py (catalog, schemas, tables, metadata) · grants.py
 ├── metadata/                contracts.py (load, validate, apply) · dictionary.py (renders the docs)
 ├── ref/                     watchlist_snapshot.py
-├── silver/                  tables.py · specs.py (one per silver table) · quality.py · job.py
-├── common/                  ds rule · ds-partition helpers · Spark I/O + ingest log
+├── silver/                  tables.py · specs.py (one spec per silver table)
+├── gold/                    tables.py · specs.py (one spec per gold table, as-of joins)
+├── common/                  build.py + build_job.py (shared silver/gold engine) · quality.py · spec.py
+│                            ds rule · ds-partition helpers · Spark I/O + ingest log
 └── sources/
     └── yfinance/            fetch.py (pure pandas) · tables.py (DDL) · job.py (daily ingest)
 contracts/<schema>/<table>.yml  one metadata contract per table (descriptions, units, keys, tags, examples)
@@ -231,10 +251,12 @@ Prod is never deployed by hand. GitHub Actions authenticates as a service princi
 - [x] Fault tolerance: retries, failure threshold, carry-forward for failed tickers, self-healing window
 - [x] Agentic tables: metadata as code (descriptions, units, keys, tags, example SQL), enforced in CI
 - [x] Silver: clean daily prices, analyst targets and consensus with derived measures; quality rules in contracts, quarantine, quality gate
+- [x] Gold: per-stock daily facts with as-of analyst data, analyst change events, whole-watchlist daily summary; no-look-ahead rules
+- [ ] Metric views: measures defined once in Unity Catalog
+- [ ] Genie agent over gold
 - [ ] Bluesky Jetstream listener: live `$TICKER` posts
 - [ ] Silver for social posts: cleaning, dedupe, AI sentiment and price-target extraction
-- [ ] Gold: buzz vs price, crowd vs analyst targets, caller scorecard
-- [ ] Genie agent over gold
+- [ ] Gold for social: buzz vs price, crowd vs analyst targets, caller scorecard
 
 ---
 <sub>Author: Amoli Dave · For analysis and learning only, not investment advice.</sub>

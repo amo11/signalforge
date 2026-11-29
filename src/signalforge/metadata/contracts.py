@@ -15,10 +15,10 @@ LINEAGE_COLUMNS = {
     "_source": {"description": "Source system that produced this row, e.g. yfinance."},
 }
 LINEAGE_SILVER_COLUMNS = {
-    "_built_ts": {"description": "When the silver job built this row (UTC).", "unit": "timestamp UTC"},
-    "_batch_id": {"description": "Id of the silver job run that built this row. Join to ops.dq_results.batch_id."},
+    "_built_ts": {"description": "When the build task wrote this row (UTC).", "unit": "timestamp UTC"},
+    "_batch_id": {"description": "Id of the build run that wrote this row. Join to ops.dq_results.batch_id."},
 }
-QUALITY_ACTIONS = ("quarantine", "warn")
+QUALITY_ACTIONS = ("quarantine", "warn", "fail")
 MAX_TABLE_COMMENT = 1000
 MAX_COLUMN_COMMENT = 255
 
@@ -40,6 +40,7 @@ class Contract:
     # Data quality rules: {name, check (SQL boolean, true = good), action, description}.
     # action=quarantine: checked on the SOURCE rows; failing rows go to quarantine.silver_rejects.
     # action=warn: checked on the OUTPUT rows; counted in ops.dq_results, rows are kept.
+    # action=fail: checked on the OUTPUT rows; any failure stops the table from being written.
     quality: list[dict] = field(default_factory=list)
 
     @property
