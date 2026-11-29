@@ -44,6 +44,25 @@ def test_create_statement_substitutes_catalog_and_keeps_yaml(mv):
     assert mv.smoke_query("cat").count("MEASURE(") == len(mv.measures)
 
 
+@pytest.mark.parametrize("mv", VIEWS, ids=lambda v: v.view)
+def test_unity_catalog_comment_carries_caveats_and_limits(mv):
+    """Genie reads the UC comment, not the dictionary: caveats and 'can't answer' must be in it."""
+    body = yaml.safe_load(mv.create_statement("cat").split("$$")[1])
+    assert body["comment"] == mv.uc_comment()
+    assert mv.comment in body["comment"]
+    for x in mv.caveats + mv.cannot_answer:
+        assert " ".join(x.split()) in body["comment"]
+    assert len(body["comment"]) <= mc.MAX_TABLE_COMMENT
+
+
+def test_problems_require_limits_and_enough_examples():
+    mv = VIEWS[0]
+    thin = mvm.MetricView(**{**mv.__dict__, "cannot_answer": [], "example_questions": mv.example_questions[:2]})
+    found = mvm.problems(thin, CONTRACTS_BY_TABLE)
+    assert any(p.startswith("cannot_answer is empty") for p in found)
+    assert any(p.startswith(f"needs at least {mvm.MIN_EXAMPLES} example questions") for p in found)
+
+
 def _broken(mv, **changes):
     return mvm.MetricView(**{**mv.__dict__, "definition": {**mv.definition, **changes}, "path": None})
 

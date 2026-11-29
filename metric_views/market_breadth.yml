@@ -8,6 +8,10 @@ tags:
 caveats:
   - Breadth covers the watchlist (about 20 stocks and ETFs), not the whole market.
   - "Averages are of daily values: avg_return_1d is the average of each day's equal-weight watchlist return."
+cannot_answer:
+  - Breadth of the whole market or of an index; only the ~20-ticker watchlist.
+  - "Per-stock detail: use metrics.stock_performance."
+  - "Forecasts: history only."
 example_questions:
   - question: How was breadth each week?
     sql: |
@@ -27,6 +31,30 @@ example_questions:
       SELECT MEASURE(targets_raised) AS raised, MEASURE(targets_cut) AS cut
       FROM metrics.market_breadth
       WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+  - question: What share of days were up days each month?
+    sql: |
+      SELECT trading_month, MEASURE(trading_days) AS days, MEASURE(up_day_share) AS up_day_share
+      FROM metrics.market_breadth
+      GROUP BY ALL
+      ORDER BY trading_month DESC
+  - question: What were the best and worst days for the watchlist each month?
+    sql: |
+      SELECT trading_month, MEASURE(best_day) AS best_day, MEASURE(worst_day) AS worst_day
+      FROM metrics.market_breadth
+      GROUP BY ALL
+      ORDER BY trading_month DESC
+  - question: Was the average stock up each week, or did one big mover skew it?
+    sql: |
+      SELECT trading_week, MEASURE(avg_return_1d) AS avg_return, MEASURE(avg_median_return_1d) AS avg_median_return
+      FROM metrics.market_breadth
+      GROUP BY ALL
+      ORDER BY trading_week DESC
+  - question: How much unusual volume was there each week?
+    sql: |
+      SELECT trading_week, MEASURE(unusual_volume_count) AS unusual_volume_ticker_days, MEASURE(trading_days) AS days
+      FROM metrics.market_breadth
+      GROUP BY ALL
+      ORDER BY trading_week DESC
 definition:
   version: 1.1
   comment: >

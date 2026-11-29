@@ -71,6 +71,8 @@ def _metric_view(mv: mvm.MetricView) -> str:
              f"| **Tags** | {', '.join(f'`{k}={v}`' for k, v in sorted(mv.tags.items()))} |", ""]
     if mv.caveats:
         lines += ["**Watch out**", ""] + [f"- {x}" for x in mv.caveats] + [""]
+    if mv.cannot_answer:
+        lines += ["**Can't answer**", ""] + [f"- {x}" for x in mv.cannot_answer] + [""]
     lines += ["**Dimensions**", "", "| Dimension | Description | Expression | Synonyms |", "|---|---|---|---|"]
     for d in mv.dimensions:
         lines.append(f"| `{d['name']}` | {_one_line(d['comment'])} | `{_one_line(d['expr'])}` | "

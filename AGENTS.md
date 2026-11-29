@@ -57,11 +57,13 @@ Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Sch
    the dictionary is stale.
 
 ## Adding or changing a metric view
-One file per view in `metric_views/<name>.yml`: `view: metrics.<name>`, `tags`, `caveats`, at least two
-`example_questions` that use `MEASURE()`, and `definition:` (native metric view YAML, `version: 1.1`,
+One file per view in `metric_views/<name>.yml`: `view: metrics.<name>`, `tags`, `caveats`, `cannot_answer`
+(questions that look in scope but aren't), at least six `example_questions` that use `MEASURE()`, and `definition:` (native metric view YAML, `version: 1.1`,
 sources written as `${catalog}.<schema>.<table>`). Every dimension and measure needs `comment` and
 `display_name`; add `synonyms` for the words people use. Build on gold (joins to `ref` are fine).
+Caveats and `cannot_answer` are appended to the view's Unity Catalog comment (max 1000 chars in total).
 Regenerate the dictionary and run the tests; `setup` creates the view and evaluates every measure.
+- **If a question is in a view's `cannot_answer`, say so** instead of approximating it from other data.
 
 ## Adding a source
 `src/signalforge/sources/<name>/{fetch.py, tables.py, job.py}` + `resources/<name>.job.yml` +

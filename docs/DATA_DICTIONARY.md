@@ -880,6 +880,12 @@ Analyst activity, defined once for dashboards, Genie and SQL. One source row = o
 - Events are dated by the snapshot that saw the change (event_date), not by when the analyst published it.
 - The first event needs two snapshots, so the view is empty until the second daily run.
 
+**Can't answer**
+
+- Which analyst or firm made a change, or individual ratings; only aggregate targets and consensus.
+- When an analyst published a change; only the day our snapshot saw it.
+- Changes before the job's first two daily snapshots.
+
 **Dimensions**
 
 | Dimension | Description | Expression | Synonyms |
@@ -940,6 +946,40 @@ ORDER BY event_week DESC
 
 </details>
 
+<details><summary><b>Q:</b> How many stocks had any analyst change this month?</summary>
+
+```sql
+SELECT MEASURE(tickers_with_events) AS tickers, MEASURE(events) AS events
+FROM metrics.analyst_activity
+WHERE event_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which companies got consensus upgrades?</summary>
+
+```sql
+SELECT company_name, ticker, MEASURE(consensus_upgrades) AS upgrades, MEASURE(consensus_downgrades) AS downgrades
+FROM metrics.analyst_activity
+GROUP BY ALL
+HAVING upgrades > 0
+ORDER BY upgrades DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which stocks had targets cut, and by how much?</summary>
+
+```sql
+SELECT ticker, MEASURE(target_cuts) AS cuts, MEASURE(avg_change_pct) AS avg_change
+FROM metrics.analyst_activity
+WHERE event_type = 'target_cut'
+GROUP BY ALL
+ORDER BY avg_change
+```
+
+</details>
+
 ## `metrics.market_breadth`
 
 Whole-watchlist market breadth, defined once for dashboards, Genie and SQL. One source row = one trading day (gold.market_daily). Slice by day, week, month or weekday; measures sum or average the selected days.
@@ -954,6 +994,12 @@ Whole-watchlist market breadth, defined once for dashboards, Genie and SQL. One 
 
 - Breadth covers the watchlist (about 20 stocks and ETFs), not the whole market.
 - Averages are of daily values: avg_return_1d is the average of each day's equal-weight watchlist return.
+
+**Can't answer**
+
+- Breadth of the whole market or of an index; only the ~20-ticker watchlist.
+- Per-stock detail: use metrics.stock_performance.
+- Forecasts: history only.
 
 **Dimensions**
 
@@ -1014,9 +1060,53 @@ WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
 
 </details>
 
+<details><summary><b>Q:</b> What share of days were up days each month?</summary>
+
+```sql
+SELECT trading_month, MEASURE(trading_days) AS days, MEASURE(up_day_share) AS up_day_share
+FROM metrics.market_breadth
+GROUP BY ALL
+ORDER BY trading_month DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> What were the best and worst days for the watchlist each month?</summary>
+
+```sql
+SELECT trading_month, MEASURE(best_day) AS best_day, MEASURE(worst_day) AS worst_day
+FROM metrics.market_breadth
+GROUP BY ALL
+ORDER BY trading_month DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Was the average stock up each week, or did one big mover skew it?</summary>
+
+```sql
+SELECT trading_week, MEASURE(avg_return_1d) AS avg_return, MEASURE(avg_median_return_1d) AS avg_median_return
+FROM metrics.market_breadth
+GROUP BY ALL
+ORDER BY trading_week DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> How much unusual volume was there each week?</summary>
+
+```sql
+SELECT trading_week, MEASURE(unusual_volume_count) AS unusual_volume_ticker_days, MEASURE(trading_days) AS days
+FROM metrics.market_breadth
+GROUP BY ALL
+ORDER BY trading_week DESC
+```
+
+</details>
+
 ## `metrics.stock_performance`
 
-Per-stock performance and analyst sentiment, defined once for dashboards, Genie and SQL. One source row = one ticker on one trading day (gold.ticker_daily), with company name and asset type from the watchlist. Slice by date, ticker, company or asset type; measures aggregate whatever is selected. Analyst data is as of each trading day (no look-ahead).
+Per-stock performance and analyst sentiment, defined once for dashboards, Genie and SQL. One source row = one ticker on one trading day (gold.ticker_daily), with company name and asset type from the watchlist. Analyst data is as of each trading day (no look-ahead).
 
 | | |
 |---|---|
@@ -1029,6 +1119,14 @@ Per-stock performance and analyst sentiment, defined once for dashboards, Genie 
 - compounded_return chains daily returns, so group it by ticker (or company). Across several tickers it multiplies their returns together, which means nothing.
 - Analyst measures cover rows that had a snapshot on or before the day (stocks, not ETFs); they are NULL before the first snapshot.
 - company_name and asset_type come from the latest watchlist snapshot.
+
+**Can't answer**
+
+- Forecasts (will NVDA go up?): history only.
+- Stocks outside the ~20-ticker watchlist.
+- Intraday moves; the finest grain is one trading day.
+- Whether an analyst change moved the price afterwards (no event-to-forward-return measure yet).
+- Analyst data before the job's first daily snapshot (analyst history can't be backfilled).
 
 **Dimensions**
 
@@ -1107,6 +1205,65 @@ FROM metrics.stock_performance
 WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
 GROUP BY ALL
 HAVING raises + cuts > 0
+```
+
+</details>
+
+<details><summary><b>Q:</b> How often does each stock close up?</summary>
+
+```sql
+SELECT ticker, MEASURE(win_rate) AS win_rate, MEASURE(up_days) AS up_days, MEASURE(ticker_days) AS days
+FROM metrics.stock_performance
+GROUP BY ALL
+ORDER BY win_rate DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> What was each stock's best and worst day this month?</summary>
+
+```sql
+SELECT ticker, MEASURE(best_day_return) AS best_day, MEASURE(worst_day_return) AS worst_day
+FROM metrics.stock_performance
+WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+GROUP BY ALL
+ORDER BY best_day DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which stocks keep trading unusual volume?</summary>
+
+```sql
+SELECT ticker, MEASURE(unusual_volume_days) AS unusual_volume_days, MEASURE(ticker_days) AS days
+FROM metrics.stock_performance
+GROUP BY ALL
+HAVING unusual_volume_days > 0
+ORDER BY unusual_volume_days DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which stocks do analysts rate highest right now?</summary>
+
+```sql
+SELECT ticker, company_name, MEASURE(avg_consensus_score) AS consensus_score, MEASURE(avg_upside_vs_close) AS upside
+FROM metrics.stock_performance
+WHERE trading_date = (SELECT max(CAST(ds AS DATE)) FROM gold.ticker_daily) AND has_analyst_coverage
+GROUP BY ALL
+ORDER BY consensus_score DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Do stocks do better or worse on unusual-volume days?</summary>
+
+```sql
+SELECT unusual_volume, MEASURE(ticker_days) AS days, MEASURE(avg_return_1d) AS avg_return,
+       MEASURE(win_rate) AS win_rate
+FROM metrics.stock_performance
+WHERE asset_type = 'stock'
+GROUP BY ALL
 ```
 
 </details>

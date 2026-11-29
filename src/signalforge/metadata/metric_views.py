@@ -16,10 +16,11 @@ from pathlib import Path
 
 import yaml
 
-from signalforge.metadata.contracts import REQUIRED_TAGS, Contract, sql_str
+from signalforge.metadata.contracts import MAX_TABLE_COMMENT, REQUIRED_TAGS, Contract, sql_str
 
 SCHEMA = "metrics"
 VERSION = "1.1"
+MIN_EXAMPLES = 6
 CATALOG_TOKEN = "${catalog}"
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 _TABLE_REF = re.compile(r"\$\{catalog\}\.([a-z_]+\.[a-z0-9_]+)")
@@ -43,6 +44,7 @@ class MetricView:
     definition: dict                  # native metric view YAML (version, comment, source, joins, dimensions, measures)
     example_questions: list[dict] = field(default_factory=list)   # {question, sql}
     caveats: list[str] = field(default_factory=list)
+    cannot_answer: list[str] = field(default_factory=list)   # questions that look in scope but aren't
     path: Path | None = None
 
     @property
@@ -72,8 +74,18 @@ class MetricView:
             out += _TABLE_REF.findall(str(j.get("source", "")))
         return list(dict.fromkeys(out))
 
+    def uc_comment(self) -> str:
+        """The view comment Unity Catalog (and Genie) sees: purpose, then every caveat, then what
+        the view can't answer, so an agent declines instead of guessing."""
+        parts = [self.comment]
+        if self.caveats:
+            parts.append("Caveats: " + " ".join(" ".join(c.split()) for c in self.caveats))
+        if self.cannot_answer:
+            parts.append("Cannot answer: " + " ".join(" ".join(c.split()) for c in self.cannot_answer))
+        return " ".join(parts)
+
     def yaml_body(self, catalog: str) -> str:
-        body = yaml.safe_dump(self.definition, sort_keys=False, allow_unicode=True, width=10_000)
+        body = yaml.safe_dump({**self.definition, "comment": self.uc_comment()}, sort_keys=False, allow_unicode=True, width=10_000)
         return body.replace(CATALOG_TOKEN, catalog)
 
     def create_statement(self, catalog: str) -> str:
@@ -108,7 +120,7 @@ def load(path: Path) -> MetricView:
     return MetricView(
         view=raw["view"], tags={k: str(v) for k, v in (raw.get("tags") or {}).items()},
         definition=dict(raw["definition"]), example_questions=list(raw.get("example_questions") or []),
-        caveats=list(raw.get("caveats") or []), path=path,
+        caveats=list(raw.get("caveats") or []), cannot_answer=list(raw.get("cannot_answer") or []), path=path,
     )
 
 
@@ -206,8 +218,14 @@ def problems(mv: MetricView, contracts: dict[str, Contract]) -> list[str]:
             if kind == "measure":
                 measures.add(name)
 
-    if len(mv.example_questions) < 2:
-        out.append("needs at least 2 example questions")
+    if not mv.cannot_answer:
+        out.append("cannot_answer is empty: say what the view can't answer so agents decline instead of guessing")
+    if len(mv.uc_comment()) > MAX_TABLE_COMMENT:
+        out.append(f"comment + caveats + cannot_answer is {len(mv.uc_comment())} chars (max {MAX_TABLE_COMMENT})")
+    if len(mv.example_questions) < MIN_EXAMPLES:
+        out.append(f"needs at least {MIN_EXAMPLES} example questions (has {len(mv.example_questions)})")
+    if len({q.get("question") for q in mv.example_questions}) != len(mv.example_questions):
+        out.append("duplicate example question")
     for q in mv.example_questions:
         sql = str(q.get("sql", ""))
         if not str(q.get("question", "")).strip() or mv.view not in sql or "MEASURE(" not in sql:

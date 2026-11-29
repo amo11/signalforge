@@ -137,7 +137,7 @@ ORDER BY compounded_return DESC
 
 **Why it matters.** A ratio can't be averaged: the A/D ratio for a week is `sum(advancers) / sum(decliners)`, not the average of the daily ratios, and a month's return is the daily returns chained, not summed. Metric views compute measures **after** grouping, so every slice is right. Composed measures (`win_rate = MEASURE(up_days) / days with a return`, `net_target_revisions = raises - cuts`) reuse other measures instead of copying SQL.
 
-**As code, like the contracts.** Each view is one file in [`metric_views/`](metric_views/): the native metric view YAML (version 1.1, with display names, formats and **synonyms** for Genie) plus tags and example questions. Then:
+**As code, like the contracts.** Each view is one file in [`metric_views/`](metric_views/): the native metric view YAML (version 1.1, with display names, formats and **synonyms** for Genie) plus tags, **caveats**, what the view **can't answer** (no forecasts, watchlist only, …) and **at least 6 example questions** with SQL, all executed. The caveats and limits are folded into the view's Unity Catalog comment, so Genie sees them and declines out-of-scope questions instead of guessing. Then:
 - **CI checks every definition without Spark**: the source tables have contracts, every column an expression uses exists in that table's contract (or the joined one), every dimension and measure has a comment and display name, and `MEASURE()` only refers to measures defined above it. A typo fails the PR, not a dashboard.
 - **`setup` creates them** (`CREATE OR REPLACE VIEW … WITH METRICS`), tags them, and runs one query that evaluates every measure, so a definition Databricks rejects fails the deploy.
 - They're in the [data dictionary](docs/DATA_DICTIONARY.md#metric-views) with every dimension, measure, expression and example.
@@ -180,7 +180,7 @@ Every table is built to be understood by an **AI agent** (Genie, an LLM, a noteb
 | Primary key | Informational `PRIMARY KEY` constraint | Tells agents the grain and how to join without double counting |
 | Joins and caveats | Data dictionary + notebook | e.g. "`period` is relative to `ds`; convert before comparing" |
 | **Example questions with SQL** | Data dictionary + notebook (and later Genie) | Few-shot examples of correct queries |
-| Metric views: measures, dimensions, display names, **synonyms** | `metrics.*` metric views (from `metric_views/*.yml`) | "Win rate" and "A/D ratio" mean one thing everywhere; synonyms map "total return" or "breadth" to the right measure |
+| Metric views: measures, dimensions, display names, **synonyms**, caveats, **what it can't answer** | `metrics.*` metric views (from `metric_views/*.yml`) | "Win rate" and "A/D ratio" mean one thing everywhere; synonyms map "total return" or "breadth" to the right measure |
 
 **Kept true automatically:**
 - The `setup` job applies the contracts on every deploy. Comments and keys are diffed first, so a no-op deploy changes nothing.

@@ -8,6 +8,10 @@ tags:
 caveats:
   - "Events are dated by the snapshot that saw the change (event_date), not by when the analyst published it."
   - The first event needs two snapshots, so the view is empty until the second daily run.
+cannot_answer:
+  - Which analyst or firm made a change, or individual ratings; only aggregate targets and consensus.
+  - When an analyst published a change; only the day our snapshot saw it.
+  - Changes before the job's first two daily snapshots.
 example_questions:
   - question: Which stocks had the most net target raises this month?
     sql: |
@@ -29,6 +33,25 @@ example_questions:
       FROM metrics.analyst_activity
       GROUP BY ALL
       ORDER BY event_week DESC
+  - question: How many stocks had any analyst change this month?
+    sql: |
+      SELECT MEASURE(tickers_with_events) AS tickers, MEASURE(events) AS events
+      FROM metrics.analyst_activity
+      WHERE event_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+  - question: Which companies got consensus upgrades?
+    sql: |
+      SELECT company_name, ticker, MEASURE(consensus_upgrades) AS upgrades, MEASURE(consensus_downgrades) AS downgrades
+      FROM metrics.analyst_activity
+      GROUP BY ALL
+      HAVING upgrades > 0
+      ORDER BY upgrades DESC
+  - question: Which stocks had targets cut, and by how much?
+    sql: |
+      SELECT ticker, MEASURE(target_cuts) AS cuts, MEASURE(avg_change_pct) AS avg_change
+      FROM metrics.analyst_activity
+      WHERE event_type = 'target_cut'
+      GROUP BY ALL
+      ORDER BY avg_change
 definition:
   version: 1.1
   comment: >

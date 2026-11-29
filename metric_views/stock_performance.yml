@@ -9,6 +9,12 @@ caveats:
   - "compounded_return chains daily returns, so group it by ticker (or company). Across several tickers it multiplies their returns together, which means nothing."
   - "Analyst measures cover rows that had a snapshot on or before the day (stocks, not ETFs); they are NULL before the first snapshot."
   - "company_name and asset_type come from the latest watchlist snapshot."
+cannot_answer:
+  - "Forecasts (will NVDA go up?): history only."
+  - Stocks outside the ~20-ticker watchlist.
+  - Intraday moves; the finest grain is one trading day.
+  - Whether an analyst change moved the price afterwards (no event-to-forward-return measure yet).
+  - Analyst data before the job's first daily snapshot (analyst history can't be backfilled).
 example_questions:
   - question: Which stocks did best over the last 5 trading days?
     sql: |
@@ -37,13 +43,46 @@ example_questions:
       WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
       GROUP BY ALL
       HAVING raises + cuts > 0
+  - question: How often does each stock close up?
+    sql: |
+      SELECT ticker, MEASURE(win_rate) AS win_rate, MEASURE(up_days) AS up_days, MEASURE(ticker_days) AS days
+      FROM metrics.stock_performance
+      GROUP BY ALL
+      ORDER BY win_rate DESC
+  - question: What was each stock's best and worst day this month?
+    sql: |
+      SELECT ticker, MEASURE(best_day_return) AS best_day, MEASURE(worst_day_return) AS worst_day
+      FROM metrics.stock_performance
+      WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+      GROUP BY ALL
+      ORDER BY best_day DESC
+  - question: Which stocks keep trading unusual volume?
+    sql: |
+      SELECT ticker, MEASURE(unusual_volume_days) AS unusual_volume_days, MEASURE(ticker_days) AS days
+      FROM metrics.stock_performance
+      GROUP BY ALL
+      HAVING unusual_volume_days > 0
+      ORDER BY unusual_volume_days DESC
+  - question: Which stocks do analysts rate highest right now?
+    sql: |
+      SELECT ticker, company_name, MEASURE(avg_consensus_score) AS consensus_score, MEASURE(avg_upside_vs_close) AS upside
+      FROM metrics.stock_performance
+      WHERE trading_date = (SELECT max(CAST(ds AS DATE)) FROM gold.ticker_daily) AND has_analyst_coverage
+      GROUP BY ALL
+      ORDER BY consensus_score DESC
+  - question: Do stocks do better or worse on unusual-volume days?
+    sql: |
+      SELECT unusual_volume, MEASURE(ticker_days) AS days, MEASURE(avg_return_1d) AS avg_return,
+             MEASURE(win_rate) AS win_rate
+      FROM metrics.stock_performance
+      WHERE asset_type = 'stock'
+      GROUP BY ALL
 definition:
   version: 1.1
   comment: >
     Per-stock performance and analyst sentiment, defined once for dashboards, Genie and SQL.
     One source row = one ticker on one trading day (gold.ticker_daily), with company name and
-    asset type from the watchlist. Slice by date, ticker, company or asset type; measures
-    aggregate whatever is selected. Analyst data is as of each trading day (no look-ahead).
+    asset type from the watchlist. Analyst data is as of each trading day (no look-ahead).
   source: ${catalog}.gold.ticker_daily
   joins:
     - name: company
