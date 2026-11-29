@@ -1,0 +1,39 @@
+resources:
+  jobs:
+    yfinance_daily:
+      name: signalforge_yfinance_daily
+      description: >
+        Daily. Snapshot the watchlist, then pull prices, analyst targets and recommendations from
+        yfinance and rewrite the matching ds partitions. Needs the one-time setup job first.
+      max_concurrent_runs: 1
+      parameters:                                        # override per run: --params period=7d,ds=2026-11-20
+        - name: period
+          default: "5d"                                  # yfinance window: 5d daily, 7d / 1mo / 2y for backfills
+        - name: ds
+          default: ""                                    # empty = today in New York
+      schedule:
+        quartz_cron_expression: "0 30 18 ? * MON-FRI"   # 6:30pm New York, after market close
+        timezone_id: America/New_York
+        pause_status: PAUSED                             # turn on once a manual run works
+      environments:
+        - environment_key: default
+          spec:
+            client: "2"
+            dependencies:
+              - yfinance==1.8.0
+      tasks:
+        - task_key: watchlist_snapshot
+          environment_key: default
+          spark_python_task:
+            python_file: ../src/signalforge/ref/watchlist_snapshot.py
+            parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
+                         "--seeds_path", "${workspace.file_path}/seeds", "--ds={{job.parameters.ds}}"]
+
+        - task_key: ingest
+          depends_on: [{task_key: watchlist_snapshot}]
+          environment_key: default
+          max_retries: 1
+          spark_python_task:
+            python_file: ../src/signalforge/sources/yfinance/job.py
+            parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
+                         "--period={{job.parameters.period}}", "--ds={{job.parameters.ds}}"]

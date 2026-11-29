@@ -1,0 +1,21 @@
+ticker,company_name,asset_type,requires_cashtag,is_active
+TSLA,Tesla Inc.,stock,false,true
+NVDA,NVIDIA Corporation,stock,false,true
+AAPL,Apple Inc.,stock,false,true
+MSFT,Microsoft Corporation,stock,false,true
+AMZN,Amazon.com Inc.,stock,false,true
+META,Meta Platforms Inc.,stock,false,true
+GOOGL,Alphabet Inc.,stock,false,true
+PLTR,Palantir Technologies Inc.,stock,false,true
+AMD,Advanced Micro Devices Inc.,stock,false,true
+MSTR,Strategy Inc.,stock,false,true
+GME,GameStop Corp.,stock,false,true
+SOFI,SoFi Technologies Inc.,stock,false,true
+COIN,Coinbase Global Inc.,stock,false,true
+HOOD,Robinhood Markets Inc.,stock,false,true
+AVGO,Broadcom Inc.,stock,false,true
+NFLX,Netflix Inc.,stock,false,true
+SMCI,Super Micro Computer Inc.,stock,false,true
+RIVN,Rivian Automotive Inc.,stock,false,true
+SPY,SPDR S&P 500 ETF Trust,etf,false,true
+QQQ,Invesco QQQ Trust,etf,false,true

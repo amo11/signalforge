@@ -1,0 +1,40 @@
+bundle:
+  name: signalforge
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog catalog for this target
+    default: signalforge_dev
+
+# No workspace host or profile here, on purpose: pass -p <profile> or set
+# DATABRICKS_CONFIG_PROFILE (local), or DATABRICKS_HOST/CLIENT_ID/CLIENT_SECRET (CI). See SETUP.md.
+
+targets:
+  # Your own copy: deployed from your laptop, jobs prefixed "[dev <you>]", schedules paused.
+  dev:
+    mode: development
+    default: true
+    variables:
+      catalog: signalforge_dev
+
+  # Deployed only by CI/CD (.github/workflows/deploy.yml) on merge to main, as the
+  # signalforge-cicd service principal. No name prefix; the daily schedule is on.
+  prod:
+    mode: production
+    workspace:
+      # One copy, in the deployer's folder. CI deploys as the service principal, so this
+      # resolves to the principal's folder (no person's name in git).
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      catalog: signalforge_prod
+    permissions:
+      - level: CAN_MANAGE
+        group_name: admins          # workspace admins can see, run and fix prod jobs
+    resources:
+      jobs:
+        yfinance_daily:
+          schedule:
+            pause_status: UNPAUSED  # paused in dev, live in prod

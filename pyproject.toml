@@ -1,0 +1,29 @@
+[project]
+name = "signalforge"
+version = "0.1.0"
+description = "Real-time Data + AI lakehouse on Databricks: streaming ingestion, medallion pipelines, Lakeflow orchestration, AI enrichment, Genie agent."
+readme = "README.md"
+authors = [{ name = "Amoli Dave" }]
+# Databricks serverless environment v2 runs Python 3.11; keep local dev on the same version.
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "pandas>=2.0",
+    # Keep in sync with resources/yfinance.job.yml (the job's serverless environment).
+    "yfinance==1.8.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.uv]
+# The code runs on Databricks from workspace files, not as an installed wheel, so don't
+# install the project into .venv; tests import it from src/ (pythonpath above).
+package = false
+# The repo lives in a OneDrive-synced folder, where hard links fail; copy instead.
+link-mode = "copy"
