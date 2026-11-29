@@ -25,18 +25,26 @@ Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Sch
 - **Every table is `PARTITIONED BY (ds)`**, `ds` a STRING `YYYY-MM-DD` in America/New_York.
 - **`ds` means different things per table**: trading date for prices, snapshot (run) date for
   analyst tables, run date for `ops.ingest_log`. Check the contract before joining.
-- **Writes replace whole ds partitions** (`INSERT … REPLACE WHERE ds IN (…)`) through
-  `RunContext.replace_partitions`. Never MERGE or plain-append data tables; `ops.ingest_log` is the
-  only append-only table.
+- **Writes replace whole ds partitions** (`INSERT … REPLACE WHERE ds …`): bronze through
+  `RunContext.replace_partitions`, silver in `silver/job.py`. Never MERGE or plain-append data
+  tables; only the `ops` logs (`ingest_log`, `dq_results`) are append-only.
 - Check failures **before** writing; failed tickers keep their rows (`keep=`). See README → Fault tolerance.
-- Daily jobs never create objects. DDL lives in `sources/<name>/tables.py` or
-  `setup/shared_tables.py` and is applied by the one-time `setup` job.
+- Daily jobs never create objects. DDL lives in `sources/<name>/tables.py`,
+  `silver/tables.py` or `setup/shared_tables.py` (all listed in `setup/registry.py`) and is
+  applied by the one-time `setup` job.
+- **Analyze silver, not bronze.** Silver is quality-checked and has the derived measures.
+- **Data quality rules live in the contracts** (`quality:`): `quarantine` rules run on source rows
+  (failures go to `quarantine.silver_rejects` with the rule name), `warn` rules on output rows.
+  Every rule's counts land in `ops.dq_results`; a rule rejecting > 20% of rows stops the write.
+- Silver rebuilds from the earliest bronze ds that changed (change detection on `_ingest_ts` vs
+  `_built_ts`), so later partitions that depend on earlier ones stay correct.
 
 ## Adding or changing a table
-1. DDL (structure only, no comments) in `tables.py` / `shared_tables.py`.
+1. DDL (structure only, no comments) in `tables.py` / `shared_tables.py`, registered in `setup/registry.py`.
 2. A contract in `contracts/<schema>/<table>.yml`: description, grain, `ds`, refresh, source,
    primary key, tags (`layer`, `domain`, `source`, `refresh`, `contains_pii`), **every column**
    with description and unit, caveats, joins, at least one example question with SQL.
+   Silver tables also need `quality:` rules (at least one `quarantine` rule) and a spec in `silver/specs.py`.
 3. Regenerate the dictionary: `uv run python src/signalforge/metadata/dictionary.py`.
 4. `uv run pytest`. CI fails if a contract is missing, incomplete, disagrees with the DDL, or
    the dictionary is stale.
@@ -53,6 +61,8 @@ databricks bundle validate -t dev -p <profile>
 databricks bundle deploy   -t dev -p <profile>
 databricks bundle run setup          -t dev -p <profile>
 databricks bundle run yfinance_daily -t dev -p <profile> --params period=7d
+databricks bundle run yfinance_daily -t dev -p <profile> --only silver           # rebuild silver only
+databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=true
 ```
 
 ## Workflow rules

@@ -20,4 +20,18 @@ f"""CREATE TABLE IF NOT EXISTS {c}.ops.ingest_log (
   error STRING,
   ds STRING NOT NULL
 ) PARTITIONED BY (ds)""",
+
+f"""CREATE TABLE IF NOT EXISTS {c}.quarantine.silver_rejects (
+  table_name STRING NOT NULL, rule STRING NOT NULL, row_key STRING NOT NULL,
+  ticker STRING, source_row STRING,
+  _built_ts TIMESTAMP, _batch_id STRING,
+  ds STRING NOT NULL
+) PARTITIONED BY (ds)""",
+
+f"""CREATE TABLE IF NOT EXISTS {c}.ops.dq_results (
+  run_ts TIMESTAMP, batch_id STRING NOT NULL, table_name STRING NOT NULL, rule STRING NOT NULL,
+  action STRING, ds_from STRING, ds_to STRING,
+  checked_rows BIGINT, failed_rows BIGINT, passed BOOLEAN,
+  ds STRING NOT NULL
+) PARTITIONED BY (ds)""",
     ]

@@ -1,0 +1,88 @@
+table: silver.analyst_targets
+description: >
+  Analyst 12-month price targets per ticker per snapshot, with upside versus the current
+  price, how much analysts disagree, and how the consensus moved since the previous snapshot.
+  Built from bronze.yf_price_targets.
+grain: one row per ticker per snapshot day
+ds: snapshot date, the day the job ran (America/New_York)
+refresh: daily, task silver of the signalforge_yfinance_daily job, after ingest; rebuilds every partition from the earliest changed bronze ds onward
+source: bronze.yf_price_targets
+primary_key: [ds, ticker]
+tags:
+  layer: silver
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - "prev_* and is_changed compare with the ticker's previous snapshot within 30 days; NULL on the first snapshot."
+  - ETFs have no analyst targets, so they have no rows.
+joins:
+  - "silver.daily_prices ON ticker AND ds for the same day's close"
+  - "silver.analyst_consensus ON ticker AND ds (period = '0m') for the rating mix on the same snapshot"
+lineage: silver
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: AAPL
+  current_price:
+    description: Price Yahoo reported together with the targets.
+    unit: USD
+  target_low:
+    description: Lowest analyst 12-month price target.
+    unit: USD
+  target_mean:
+    description: Mean analyst 12-month price target (the consensus target).
+    unit: USD
+  target_median:
+    description: Median analyst 12-month price target.
+    unit: USD
+  target_high:
+    description: Highest analyst 12-month price target.
+    unit: USD
+  upside_pct:
+    description: Implied upside to the consensus, target_mean / current_price - 1. 0.15 means +15%.
+    unit: ratio
+  target_spread_pct:
+    description: Analyst disagreement, (target_high - target_low) / target_mean. Higher = less agreement.
+    unit: ratio
+  prev_snapshot_ds:
+    description: ds of this ticker's previous snapshot used for the change columns.
+    example: "2026-11-27"
+  prev_target_mean:
+    description: target_mean on the previous snapshot.
+    unit: USD
+  target_mean_chg_pct:
+    description: Change in the consensus target since the previous snapshot, target_mean / prev_target_mean - 1.
+    unit: ratio
+  is_changed:
+    description: True if any of low/mean/median/high moved since the previous snapshot; NULL on the first snapshot.
+  ds:
+    description: Snapshot date, daily partition, YYYY-MM-DD.
+    example: "2026-11-28"
+quality:
+  - name: positive_values
+    check: current_price > 0 AND target_low > 0 AND target_mean > 0 AND target_median > 0 AND target_high > 0
+    action: quarantine
+    description: All prices and targets must exist and be positive.
+  - name: ordered_targets
+    check: target_low <= target_mean AND target_mean <= target_high AND target_low <= target_median AND target_median <= target_high
+    action: quarantine
+    description: Mean and median must sit between the lowest and highest target.
+  - name: plausible_upside
+    check: upside_pct IS NULL OR abs(upside_pct) < 2
+    action: warn
+    description: Upside beyond +/-200% usually means a stale or mis-scaled price; kept but counted.
+example_questions:
+  - question: Which stocks have the most upside to the analyst consensus today?
+    sql: |
+      SELECT ticker, current_price, target_mean, round(upside_pct, 3) AS upside_pct
+      FROM silver.analyst_targets
+      WHERE ds = (SELECT max(ds) FROM silver.analyst_targets)
+      ORDER BY upside_pct DESC
+  - question: Which consensus targets changed since the previous snapshot?
+    sql: |
+      SELECT ticker, prev_snapshot_ds, prev_target_mean, target_mean, round(target_mean_chg_pct, 4) AS chg
+      FROM silver.analyst_targets
+      WHERE ds = (SELECT max(ds) FROM silver.analyst_targets) AND is_changed
+      ORDER BY abs(target_mean_chg_pct) DESC

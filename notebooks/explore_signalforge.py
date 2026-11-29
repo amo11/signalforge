@@ -13,7 +13,15 @@
 # MAGIC | bronze | `bronze.yf_daily_prices` | ticker × trading day | **trading date** |
 # MAGIC | bronze | `bronze.yf_price_targets` | ticker × snapshot day | snapshot date (day the job ran) |
 # MAGIC | bronze | `bronze.yf_recommendations` | ticker × period × snapshot day | snapshot date |
+# MAGIC | silver | `silver.daily_prices` | ticker × trading day | **trading date** |
+# MAGIC | silver | `silver.analyst_targets` | ticker × snapshot day | snapshot date |
+# MAGIC | silver | `silver.analyst_consensus` | ticker × month × snapshot day | snapshot date |
+# MAGIC | quarantine | `quarantine.silver_rejects` | rejected row × rule | ds of the rejected row |
 # MAGIC | ops | `ops.ingest_log` | ticker × run | run date |
+# MAGIC | ops | `ops.dq_results` | rule × table × run | run date |
+# MAGIC
+# MAGIC **For analysis, use silver**: it is quality-checked and has the derived measures
+# MAGIC (returns, upside, consensus score). Bronze is the raw record.
 # MAGIC
 # MAGIC Full reference: `docs/DATA_DICTIONARY.md`.
 
@@ -71,7 +79,25 @@ display(spark.sql("""
          count(*) AS rows FROM bronze.yf_daily_prices
   UNION ALL SELECT 'yf_price_targets', max(ds), count(DISTINCT ds), count(*) FROM bronze.yf_price_targets
   UNION ALL SELECT 'yf_recommendations', max(ds), count(DISTINCT ds), count(*) FROM bronze.yf_recommendations
+  UNION ALL SELECT 'silver.daily_prices', max(ds), count(DISTINCT ds), count(*) FROM silver.daily_prices
+  UNION ALL SELECT 'silver.analyst_targets', max(ds), count(DISTINCT ds), count(*) FROM silver.analyst_targets
+  UNION ALL SELECT 'silver.analyst_consensus', max(ds), count(DISTINCT ds), count(*) FROM silver.analyst_consensus
   UNION ALL SELECT 'ingest_log', max(ds), count(DISTINCT ds), count(*) FROM ops.ingest_log
+"""))
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ### Data quality on the latest silver run
+# MAGIC Every rule from the contracts, with checked/failed counts; rejected rows are in `quarantine.silver_rejects`.
+
+# COMMAND ----------
+
+display(spark.sql("""
+  SELECT table_name, rule, action, checked_rows, failed_rows, passed
+  FROM ops.dq_results
+  WHERE batch_id = (SELECT max_by(batch_id, run_ts) FROM ops.dq_results)
+  ORDER BY passed, table_name, rule
 """))
 
 # COMMAND ----------
@@ -117,22 +143,23 @@ for path in sorted(contracts_dir.glob("*/*.yml")):
 
 display(spark.sql("""
   WITH t AS (
-    SELECT * FROM bronze.yf_price_targets WHERE ds = (SELECT max(ds) FROM bronze.yf_price_targets)
+    SELECT * FROM silver.analyst_targets WHERE ds = (SELECT max(ds) FROM silver.analyst_targets)
   ),
   p AS (
-    SELECT ticker, adj_close, ds AS price_ds FROM bronze.yf_daily_prices
+    SELECT ticker, adj_close, return_1d, ds AS price_ds FROM silver.daily_prices
     WHERE ds <= (SELECT max(ds) FROM t)
     QUALIFY row_number() OVER (PARTITION BY ticker ORDER BY ds DESC) = 1
   ),
   r AS (
-    SELECT ticker, round((strong_buy + buy) / (strong_buy + buy + hold + sell + strong_sell), 2) AS pct_bullish
-    FROM bronze.yf_recommendations
-    WHERE ds = (SELECT max(ds) FROM bronze.yf_recommendations) AND period = '0m'
+    SELECT ticker, bullish_pct, consensus_score
+    FROM silver.analyst_consensus
+    WHERE ds = (SELECT max(ds) FROM silver.analyst_consensus) AND period = '0m'
   )
-  SELECT t.ticker, p.price_ds, p.adj_close AS last_close, t.target_mean,
-         round(t.target_mean / p.adj_close - 1, 3) AS upside_pct, r.pct_bullish
+  SELECT t.ticker, p.price_ds, p.adj_close AS last_close, round(p.return_1d, 4) AS last_return,
+         t.target_mean, round(t.target_mean / p.adj_close - 1, 3) AS upside_vs_last_close,
+         round(r.bullish_pct, 2) AS bullish_pct, round(r.consensus_score, 2) AS consensus_score
   FROM t JOIN p USING (ticker) LEFT JOIN r USING (ticker)
-  ORDER BY upside_pct DESC
+  ORDER BY upside_vs_last_close DESC
 """))
 
 # COMMAND ----------
@@ -146,4 +173,6 @@ display(spark.sql("""
 # MAGIC - **ETFs (SPY, QQQ) have no analyst data.** Missing rows there are expected, not a failure.
 # MAGIC - **Analyst tables can't be backfilled**: history starts the first day the job ran.
 # MAGIC - **`ops.ingest_log` is append-only**: a `ds` may hold several runs; use the latest `batch_id`.
-# MAGIC - **Lineage:** every bronze row's `_batch_id` joins to `ops.ingest_log.batch_id`.
+# MAGIC - **Lineage:** every bronze row's `_batch_id` joins to `ops.ingest_log.batch_id`; every silver row's to `ops.dq_results.batch_id`.
+# MAGIC - **Missing silver rows** were either quarantined (`quarantine.silver_rejects`, with the rule) or never fetched (`ops.ingest_log`).
+# MAGIC - **Compare consensus months with `rec_month`**, not `period`.

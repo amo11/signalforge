@@ -1,0 +1,98 @@
+table: silver.daily_prices
+description: >
+  Clean daily price bars with the derived measures most analyses need: 1-day return, opening
+  gap, intraday range and volume versus its 20-day average. Built from
+  bronze.yf_daily_prices; rows failing a quality rule are kept out (see quarantine.silver_rejects).
+grain: one row per ticker per trading day
+ds: the trading date of the bar (exchange-local, America/New_York)
+refresh: daily, task silver of the signalforge_yfinance_daily job, after ingest; rebuilds every partition from the earliest changed bronze ds onward
+source: bronze.yf_daily_prices
+primary_key: [ds, ticker]
+tags:
+  layer: silver
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - "Returns use adj_close (split- and dividend-adjusted). return_1d, gap_pct and volume_vs_20d are NULL on a ticker's first day(s) of history."
+  - Only trading days exist; a missing day for one ticker means it was quarantined or not fetched (see quarantine.silver_rejects and ops.ingest_log).
+joins:
+  - "silver.analyst_targets ON ticker AND ds (targets exist only on days the job ran)"
+  - "ref.watchlist ON ticker (latest ds) for company name and asset type"
+lineage: silver
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: NVDA
+  open:
+    description: First traded price of the day, unadjusted.
+    unit: USD
+  high:
+    description: Highest traded price of the day, unadjusted.
+    unit: USD
+  low:
+    description: Lowest traded price of the day, unadjusted.
+    unit: USD
+  close:
+    description: Last traded price of the day, unadjusted.
+    unit: USD
+  adj_close:
+    description: Close adjusted for splits and dividends. Use this for returns.
+    unit: USD
+  volume:
+    description: Shares traded that day.
+    unit: shares
+  prev_adj_close:
+    description: adj_close of this ticker's previous trading day in silver.
+    unit: USD
+  return_1d:
+    description: 1-day return, adj_close / prev_adj_close - 1. 0.012 means +1.2%.
+    unit: ratio
+  gap_pct:
+    description: Opening gap versus the previous unadjusted close, open / prev close - 1.
+    unit: ratio
+  range_pct:
+    description: Intraday range relative to the close, (high - low) / close. A simple volatility measure.
+    unit: ratio
+  avg_volume_20d:
+    description: Average daily volume over the previous 20 trading days (excluding today).
+    unit: shares
+  volume_vs_20d:
+    description: Today's volume divided by avg_volume_20d. 2.0 means twice the usual volume.
+    unit: ratio
+  ds:
+    description: Trading date of the bar, daily partition, YYYY-MM-DD.
+    example: "2026-11-27"
+quality:
+  - name: positive_prices
+    check: open > 0 AND high > 0 AND low > 0 AND close > 0 AND adj_close > 0
+    action: quarantine
+    description: Prices must exist and be positive; zero or null means a bad bar.
+  - name: consistent_ohlc
+    check: low <= least(open, close) * 1.0001 AND high >= greatest(open, close) * 0.9999
+    action: quarantine
+    description: The low/high must bracket open and close (0.01% tolerance for rounding).
+  - name: non_negative_volume
+    check: volume >= 0
+    action: quarantine
+    description: Volume can be zero but never negative.
+  - name: plausible_return
+    check: return_1d IS NULL OR abs(return_1d) < 0.5
+    action: warn
+    description: A move over 50% in a day is usually a bad tick or a split missing from adj_close; kept but counted.
+example_questions:
+  - question: Which stocks moved the most on the latest trading day, and on how much volume?
+    sql: |
+      SELECT ticker, round(return_1d, 4) AS return_1d, round(volume_vs_20d, 2) AS volume_vs_20d
+      FROM silver.daily_prices
+      WHERE ds = (SELECT max(ds) FROM silver.daily_prices)
+      ORDER BY abs(return_1d) DESC
+  - question: What is each stock's average daily return and volatility over the available history?
+    sql: |
+      SELECT ticker, count(*) AS days, round(avg(return_1d), 4) AS avg_return_1d,
+             round(stddev(return_1d), 4) AS volatility_1d
+      FROM silver.daily_prices
+      WHERE return_1d IS NOT NULL
+      GROUP BY ticker
+      ORDER BY volatility_1d DESC

@@ -3,12 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from signalforge import sources
 from signalforge.metadata import contracts as mc
 from signalforge.metadata.dictionary import CONTRACTS, OUT, render
-from signalforge.setup import shared_tables
+from signalforge.setup.registry import all_ddl
 
-DDL = shared_tables.ddl("cat") + [s for n in sources.available() for s in sources.tables_module(n).ddl("cat")]
+DDL = all_ddl("cat")
 ALL = {c.table: c for c in mc.load_all(CONTRACTS)}
 
 

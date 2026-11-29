@@ -1,0 +1,61 @@
+table: ops.dq_results
+description: >
+  Result of every data quality rule on every silver run: how many rows were checked, how many
+  failed and whether the rule passed. Use it to watch data health over time and to explain
+  why a silver table was not written (quality gate).
+grain: one row per rule per silver table per run
+ds: the run date (America/New_York)
+refresh: append-only; every run of the silver task adds rows
+source: the silver task (rules come from contracts/silver/*.yml)
+primary_key: [batch_id, table_name, rule]
+tags:
+  layer: ops
+  domain: data_quality
+  source: signalforge
+  refresh: per_run
+  contains_pii: "false"
+caveats:
+  - "action = quarantine: failures were set aside in quarantine.silver_rejects. action = warn: rows were kept and only counted."
+  - If a quarantine rule fails on more than 20% of rows, the run stops before writing that table.
+joins:
+  - "quarantine.silver_rejects ON table_name AND rule for the rejected rows"
+  - "silver tables ON batch_id = _batch_id for the rows that run built"
+columns:
+  run_ts:
+    description: When the silver run started.
+    unit: timestamp UTC
+  batch_id:
+    description: Id of the silver run; equals _batch_id on the rows it built.
+  table_name:
+    description: Silver table the rule belongs to.
+    example: silver.analyst_targets
+  rule:
+    description: Rule name from the table's contract.
+    example: ordered_targets
+  action:
+    description: What happens to failing rows.
+    values: quarantine, warn
+  ds_from:
+    description: First ds rebuilt by this run.
+    example: "2026-11-21"
+  ds_to:
+    description: Last ds rebuilt by this run.
+    example: "2026-11-28"
+  checked_rows:
+    description: Rows the rule was evaluated on.
+    unit: rows
+  failed_rows:
+    description: Rows that failed the rule.
+    unit: rows
+  passed:
+    description: True when failed_rows = 0.
+  ds:
+    description: Run date, daily partition, YYYY-MM-DD.
+    example: "2026-11-28"
+example_questions:
+  - question: Did every quality rule pass on the latest run?
+    sql: |
+      SELECT table_name, rule, action, checked_rows, failed_rows, passed
+      FROM ops.dq_results
+      WHERE batch_id = (SELECT max_by(batch_id, run_ts) FROM ops.dq_results)
+      ORDER BY passed, table_name, rule
