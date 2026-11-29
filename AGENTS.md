@@ -1,0 +1,63 @@
+# AGENTS.md
+
+Instructions for AI agents (Claude Code, Codex, Cursor, Copilot, …) working in this repo.
+Humans: start with [README.md](README.md).
+
+## What this is
+SignalForge is an agentic Databricks lakehouse: daily market data (yfinance) lands in Unity Catalog as
+ds-partitioned tables, with social signals, AI enrichment and a Genie agent on the roadmap.
+Code is a Databricks Asset Bundle (`databricks.yml`, `resources/*.yml`) plus Python in `src/`.
+
+## Where to look first
+| You need | Read |
+|---|---|
+| What each table and column means, units, keys, caveats, example SQL | [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) (generated) |
+| The source of truth for that metadata | `contracts/<schema>/<table>.yml` |
+| How to query and analyze the data | `notebooks/explore_signalforge.py` |
+| Architecture, jobs, fault tolerance, dev vs prod | [README.md](README.md) |
+| CI/CD and prod deploys | [docs/CICD.md](docs/CICD.md) |
+| Local setup (login, `.env`) | [SETUP.md](SETUP.md) |
+
+Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Schemas: `ref`,
+`bronze`, `silver`, `gold`, `quarantine`, `ops`.
+
+## Data rules (do not break)
+- **Every table is `PARTITIONED BY (ds)`**, `ds` a STRING `YYYY-MM-DD` in America/New_York.
+- **`ds` means different things per table**: trading date for prices, snapshot (run) date for
+  analyst tables, run date for `ops.ingest_log`. Check the contract before joining.
+- **Writes replace whole ds partitions** (`INSERT … REPLACE WHERE ds IN (…)`) through
+  `RunContext.replace_partitions`. Never MERGE or plain-append data tables; `ops.ingest_log` is the
+  only append-only table.
+- Check failures **before** writing; failed tickers keep their rows (`keep=`). See README → Fault tolerance.
+- Daily jobs never create objects. DDL lives in `sources/<name>/tables.py` or
+  `setup/shared_tables.py` and is applied by the one-time `setup` job.
+
+## Adding or changing a table
+1. DDL (structure only, no comments) in `tables.py` / `shared_tables.py`.
+2. A contract in `contracts/<schema>/<table>.yml`: description, grain, `ds`, refresh, source,
+   primary key, tags (`layer`, `domain`, `source`, `refresh`, `contains_pii`), **every column**
+   with description and unit, caveats, joins, at least one example question with SQL.
+3. Regenerate the dictionary: `uv run python src/signalforge/metadata/dictionary.py`.
+4. `uv run pytest`. CI fails if a contract is missing, incomplete, disagrees with the DDL, or
+   the dictionary is stale.
+
+## Adding a source
+`src/signalforge/sources/<name>/{fetch.py, tables.py, job.py}` + `resources/<name>.job.yml` +
+contracts for its tables. `fetch.py` stays pure Python (no Spark) so it can be unit-tested.
+
+## Commands
+```bash
+uv sync && uv run pytest                                   # tests (Python 3.11, no Spark needed)
+uv run python src/signalforge/metadata/dictionary.py       # regenerate docs/DATA_DICTIONARY.md
+databricks bundle validate -t dev -p <profile>
+databricks bundle deploy   -t dev -p <profile>
+databricks bundle run setup          -t dev -p <profile>
+databricks bundle run yfinance_daily -t dev -p <profile> --params period=7d
+```
+
+## Workflow rules
+- Work on a branch and open a **draft PR into `main`**. Never push to or merge into `main`.
+- **Never deploy `prod` by hand.** Merging to `main` deploys it via GitHub Actions as a service principal.
+- Never commit secrets, workspace URLs, profile names or personal emails. They live in `.env`
+  (gitignored), `~/.databrickscfg` and GitHub environment secrets.
+- PR descriptions: TL;DR, Index, then sections. Describe only what the PR does.

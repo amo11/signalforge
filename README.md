@@ -2,7 +2,7 @@
 
 # SignalForge
 
-**Real-time Data + AI lakehouse on Databricks**<br>
+**Agentic, real-time Data + AI lakehouse on Databricks**<br>
 streaming ingestion · medallion pipelines · Lakeflow orchestration · AI enrichment · Genie agent
 
 [![CI](https://github.com/amo11/signalforge/actions/workflows/ci.yml/badge.svg)](https://github.com/amo11/signalforge/actions/workflows/ci.yml)
@@ -20,6 +20,7 @@ streaming ingestion · medallion pipelines · Lakeflow orchestration · AI enric
 ![pytest](https://img.shields.io/badge/tested_with-pytest-0A9EDC?logo=pytest&logoColor=white)
 ![GitHub Actions](https://img.shields.io/badge/CI%2FCD-GitHub_Actions-2088FF?logo=githubactions&logoColor=white)
 ![Data](https://img.shields.io/badge/data-free_APIs-3fb950)
+![Agentic tables](https://img.shields.io/badge/%F0%9F%A4%96_agentic-tables-8A2BE2)
 
 </div>
 
@@ -31,12 +32,13 @@ SignalForge turns social chatter about stocks into scored market signals (buzz, 
 1. [Architecture](#architecture)
 2. [What runs today](#what-runs-today)
 3. [Tables](#tables)
-4. [Fault tolerance](#fault-tolerance)
-5. [Dev vs prod](#dev-vs-prod)
-6. [Repo layout](#repo-layout)
-7. [Getting started](#getting-started)
-8. [CI/CD](#cicd)
-9. [Roadmap](#roadmap)
+4. [Agentic tables](#agentic-tables)
+5. [Fault tolerance](#fault-tolerance)
+6. [Dev vs prod](#dev-vs-prod)
+7. [Repo layout](#repo-layout)
+8. [Getting started](#getting-started)
+9. [CI/CD](#cicd)
+10. [Roadmap](#roadmap)
 
 ## Architecture
 
@@ -75,6 +77,36 @@ databricks bundle run yfinance_daily -t dev -p <profile> --params ds=2026-11-20
 
 Every bronze row also carries `_ingest_ts`, `_batch_id` and `_source` for lineage.
 
+## Agentic tables
+
+Every table is built to be understood by an **AI agent** (Genie, an LLM, a notebook assistant), not only by the person who wrote it. An agent pointed at the catalog can tell what each table is for, what every column means and in which unit, how tables join, and which traps to avoid, without reading the code.
+
+**Metadata as code.** One YAML contract per table in [`contracts/`](contracts/) is the single source of truth:
+
+| In the contract | Lands in Unity Catalog as | Why an agent needs it |
+|---|---|---|
+| Description, **grain**, **what `ds` means**, refresh, key caveat | Table comment | `ds` is a trading date in one table and a snapshot date in another; that's the #1 way to get a wrong answer |
+| Every column: description, **unit**, allowed values, example | Column comment + `unit` column tag | "Is this USD, shares or analyst counts?" is answered in the catalog |
+| `layer`, `domain`, `source`, `refresh`, `contains_pii` | Table tags | Filter and discover tables by purpose; governance at a glance |
+| Primary key | Informational `PRIMARY KEY` constraint | Tells agents the grain and how to join without double counting |
+| Joins and caveats | Data dictionary + notebook | e.g. "`period` is relative to `ds`; convert before comparing" |
+| **Example questions with SQL** | Data dictionary + notebook (and later Genie) | Few-shot examples of correct queries |
+
+**Kept true automatically:**
+- The `setup` job applies the contracts on every deploy. Comments and keys are diffed first, so a no-op deploy changes nothing.
+- **CI fails a PR** if a table has no contract, a column has no description, the contract and DDL disagree, or the dictionary is stale.
+- Setup also refuses to run if a live table has drifted from its contract.
+- Every example query was executed against the real tables.
+
+**Two kinds of agent, two entry points:**
+
+| Agent | Finds the metadata in |
+|---|---|
+| **Data agents** inside Databricks (Genie, Databricks Assistant) | Unity Catalog: comments, tags and keys, applied from the contracts |
+| **Coding agents** on the repo (Claude Code, Codex, Cursor, Copilot) | [`AGENTS.md`](AGENTS.md) at the root (`CLAUDE.md` imports it): where the dictionary, contracts and notebook are, the data rules, how to add a table, the commands and workflow rules |
+
+**Read it:** [`docs/DATA_DICTIONARY.md`](docs/DATA_DICTIONARY.md) (generated from the contracts) and the [`notebooks/explore_signalforge`](notebooks/explore_signalforge.py) notebook. The notebook shows what the catalog says about itself, freshness and coverage checks, the contract example questions run live, a worked price vs analyst-consensus analysis, and pitfalls.
+
 ## Fault tolerance
 
 The pipeline assumes the source **will** fail: free APIs time out, rate-limit and return gaps. A bad run should never corrupt or delete good data, and recovery should need no manual work.
@@ -107,21 +139,25 @@ The pipeline assumes the source **will** fail: free APIs time out, rate-limit an
 
 Code is organized **by source**, so adding one never touches the others. One-time work lives in `setup/`, separate from the daily jobs.
 ```
+AGENTS.md · CLAUDE.md        instructions for coding agents (CLAUDE.md imports AGENTS.md)
 databricks.yml               bundle: dev + prod targets (no workspace URL in git)
 resources/
 ├── setup.job.yml            one-time job, no schedule
 └── yfinance.job.yml         daily job: watchlist_snapshot → ingest
 src/signalforge/
-├── setup/                   create_objects.py (catalog, schemas, tables) · grants.py
+├── setup/                   create_objects.py (catalog, schemas, tables, metadata) · grants.py
+├── metadata/                contracts.py (load, validate, apply) · dictionary.py (renders the docs)
 ├── ref/                     watchlist_snapshot.py
 ├── common/                  ds rule · ds-partition helpers · Spark I/O + ingest log
 └── sources/
     └── yfinance/            fetch.py (pure pandas) · tables.py (DDL) · job.py (daily ingest)
+contracts/<schema>/<table>.yml  one metadata contract per table (descriptions, units, keys, tags, examples)
+notebooks/                   explore_signalforge.py: start-here usage notebook (deployed to the workspace)
 tests/                       mirrors src/, no Spark or network needed
 .github/workflows/           ci.yml · deploy.yml
-docs/                        CICD.md · images/
+docs/                        DATA_DICTIONARY.md (generated) · CICD.md · images/
 ```
-**Adding a source:** create `src/signalforge/sources/<name>/` with `fetch.py`, `tables.py` and `job.py`, add `resources/<name>.job.yml`, and merge. The deploy re-runs setup, which creates the new tables.
+**Adding a source:** create `src/signalforge/sources/<name>/` with `fetch.py`, `tables.py` and `job.py`, add `resources/<name>.job.yml` and a contract per new table in `contracts/`, then merge. The deploy re-runs setup, which creates the new tables and describes them.
 
 ## Getting started
 
@@ -147,6 +183,7 @@ Prod is never deployed by hand. GitHub Actions authenticates as a service princi
 - [x] Daily yfinance ingestion → bronze (dev + prod)
 - [x] CI/CD with a service-principal prod deploy
 - [x] Fault tolerance: retries, failure threshold, carry-forward for failed tickers, self-healing window
+- [x] Agentic tables: metadata as code (descriptions, units, keys, tags, example SQL), enforced in CI
 - [ ] Bluesky Jetstream listener: live `$TICKER` posts
 - [ ] Silver: cleaning, dedupe, AI sentiment and price-target extraction
 - [ ] Gold: buzz vs price, crowd vs analyst targets, caller scorecard

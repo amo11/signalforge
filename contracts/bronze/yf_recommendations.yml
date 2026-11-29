@@ -1,0 +1,63 @@
+table: bronze.yf_recommendations
+description: >
+  Analyst recommendation trend: how many analysts rate each stock strong buy, buy, hold,
+  sell or strong sell, for the current month and the 3 months before. A daily snapshot.
+grain: one row per ticker per period per snapshot day
+ds: snapshot date, the day the job ran (America/New_York)
+refresh: daily 6:30pm ET Mon-Fri; each run writes that day's snapshot partition
+source: "Yahoo Finance via yfinance Ticker.recommendations"
+primary_key: [ds, ticker, period]
+tags:
+  layer: bronze
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - "period is RELATIVE to ds: 0m = the month of ds, -1m = the month before. Convert to a calendar month (add_months(trunc(ds,'MM'), n)) before comparing snapshots."
+  - For the current consensus use period = '0m' on the latest ds.
+  - ETFs have no analyst coverage, so they have no rows.
+joins:
+  - "bronze.yf_price_targets ON ticker AND ds (same snapshot day)"
+  - "ref.watchlist ON ticker (latest ds) for company name"
+lineage: true
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: NVDA
+  period:
+    description: Month the counts refer to, relative to ds.
+    values: 0m (month of ds), -1m, -2m, -3m
+  strong_buy:
+    description: Number of analysts rating the stock Strong Buy.
+    unit: analysts
+  buy:
+    description: Number of analysts rating the stock Buy.
+    unit: analysts
+  hold:
+    description: Number of analysts rating the stock Hold.
+    unit: analysts
+  sell:
+    description: Number of analysts rating the stock Sell.
+    unit: analysts
+  strong_sell:
+    description: Number of analysts rating the stock Strong Sell.
+    unit: analysts
+  ds:
+    description: Snapshot date, daily partition, YYYY-MM-DD.
+    example: "2026-11-28"
+example_questions:
+  - question: Which stocks do analysts like most right now?
+    sql: |
+      SELECT ticker, strong_buy + buy AS bullish, hold, sell + strong_sell AS bearish,
+             round((strong_buy + buy) / (strong_buy + buy + hold + sell + strong_sell), 2) AS pct_bullish
+      FROM bronze.yf_recommendations
+      WHERE ds = (SELECT max(ds) FROM bronze.yf_recommendations) AND period = '0m'
+      ORDER BY pct_bullish DESC
+  - question: Is analyst sentiment on NVDA improving over the last 3 months?
+    sql: |
+      SELECT add_months(trunc(to_date(ds), 'MM'), cast(replace(period, 'm', '') AS INT)) AS rec_month,
+             strong_buy, buy, hold, sell, strong_sell
+      FROM bronze.yf_recommendations
+      WHERE ticker = 'NVDA' AND ds = (SELECT max(ds) FROM bronze.yf_recommendations)
+      ORDER BY rec_month

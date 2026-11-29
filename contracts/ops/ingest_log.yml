@@ -1,0 +1,64 @@
+table: ops.ingest_log
+description: >
+  Audit log of every ingest run: one row per ticker per run with its status, how many rows
+  it produced per table, and any error. Use it to check freshness, find failing tickers and
+  trace where a bronze row came from.
+grain: one row per ticker per job run
+ds: the run date (America/New_York), i.e. the job's ds parameter
+refresh: append-only; every run of signalforge_yfinance_daily adds rows
+source: written by the ingest task itself
+primary_key: [batch_id, ticker]
+tags:
+  layer: ops
+  domain: operations
+  source: signalforge
+  refresh: per_run
+  contains_pii: "false"
+caveats:
+  - Append-only, so a ds can hold several runs; group by batch_id (or take max(run_ts)) for the latest run.
+  - status = ok can still carry an error note when optional analyst data was missing.
+joins:
+  - "Any bronze table ON batch_id = _batch_id (and ticker) to trace which run wrote a row"
+columns:
+  run_ts:
+    description: When the run started.
+    unit: timestamp UTC
+  job:
+    description: Name of the job that wrote the row.
+    example: yfinance_daily
+  batch_id:
+    description: Unique id of the run; equals _batch_id on the bronze rows it wrote.
+  ticker:
+    description: Ticker this row reports on.
+    example: TSLA
+  status:
+    description: Outcome for this ticker. fail = prices could not be fetched after retries.
+    values: ok, fail
+  price_rows:
+    description: Price rows fetched for this ticker in this run.
+    unit: rows
+  target_rows:
+    description: Analyst price target rows fetched (0 for ETFs).
+    unit: rows
+  rec_rows:
+    description: Recommendation rows fetched (0 for ETFs).
+    unit: rows
+  error:
+    description: Error message, or notes on missing optional data. Null when everything worked.
+  ds:
+    description: Run date, daily partition, YYYY-MM-DD.
+    example: "2026-11-28"
+example_questions:
+  - question: Did the latest run succeed for every ticker?
+    sql: |
+      SELECT status, count(*) AS tickers, collect_list(ticker) AS which
+      FROM ops.ingest_log
+      WHERE batch_id = (SELECT max_by(batch_id, run_ts) FROM ops.ingest_log)
+      GROUP BY status
+  - question: Which tickers failed most often in the last 30 days?
+    sql: |
+      SELECT ticker, count(*) AS failures, max(ds) AS last_failure
+      FROM ops.ingest_log
+      WHERE status = 'fail' AND ds >= date_format(date_sub(current_date(), 30), 'yyyy-MM-dd')
+      GROUP BY ticker
+      ORDER BY failures DESC

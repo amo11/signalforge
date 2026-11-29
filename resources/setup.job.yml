@@ -10,10 +10,13 @@ resources:
         - environment_key: default
           spec:
             client: "2"
+            dependencies:
+              - pyyaml==6.0.2                            # reads contracts/*.yml; keep in sync with pyproject.toml
       tasks:
         - task_key: create_objects
           environment_key: default
           spark_python_task:
             python_file: ../src/signalforge/setup/create_objects.py
             parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
+                         "--contracts_path", "${workspace.file_path}/contracts",
                          "--readers", "${var.readers}"]

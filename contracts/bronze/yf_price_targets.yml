@@ -1,0 +1,64 @@
+table: bronze.yf_price_targets
+description: >
+  Wall Street analyst 12-month price targets per ticker (low, high, mean, median) plus the
+  price Yahoo reported alongside them. A daily snapshot of the current consensus; Yahoo
+  offers no history, so history builds up one snapshot per run.
+grain: one row per ticker per snapshot day
+ds: snapshot date, the day the job ran (America/New_York), NOT a trading or rating date
+refresh: daily 6:30pm ET Mon-Fri; each run writes that day's snapshot partition
+source: "Yahoo Finance via yfinance Ticker.analyst_price_targets"
+primary_key: [ds, ticker]
+tags:
+  layer: bronze
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - Cannot be backfilled; the first snapshot is the first day the job ran.
+  - ETFs (asset_type = etf in ref.watchlist) have no analyst targets, so they have no rows.
+  - Upside = target_mean / current_price - 1; compare targets with prices on the same ds.
+joins:
+  - "bronze.yf_daily_prices ON ticker AND ds for the closing price on the same day"
+  - "ref.watchlist ON ticker (latest ds) for company name"
+lineage: true
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: AAPL
+  current_price:
+    description: Price Yahoo reported together with the targets (intraday or last close at snapshot time).
+    unit: USD
+  target_low:
+    description: Lowest analyst 12-month price target.
+    unit: USD
+  target_high:
+    description: Highest analyst 12-month price target.
+    unit: USD
+  target_mean:
+    description: Mean of all analyst 12-month price targets (the usual consensus target).
+    unit: USD
+  target_median:
+    description: Median analyst 12-month price target (less sensitive to one extreme analyst).
+    unit: USD
+  payload:
+    description: Raw JSON exactly as returned by yfinance, kept for audit and reprocessing.
+    unit: JSON string
+  ds:
+    description: Snapshot date, daily partition, YYYY-MM-DD.
+    example: "2026-11-28"
+example_questions:
+  - question: Which stocks have the most analyst upside right now?
+    sql: |
+      SELECT ticker, current_price, target_mean,
+             round(target_mean / current_price - 1, 3) AS upside_pct
+      FROM bronze.yf_price_targets
+      WHERE ds = (SELECT max(ds) FROM bronze.yf_price_targets)
+      ORDER BY upside_pct DESC
+  - question: Where do analysts disagree the most?
+    sql: |
+      SELECT ticker, target_low, target_high,
+             round((target_high - target_low) / target_mean, 2) AS target_spread
+      FROM bronze.yf_price_targets
+      WHERE ds = (SELECT max(ds) FROM bronze.yf_price_targets)
+      ORDER BY target_spread DESC
