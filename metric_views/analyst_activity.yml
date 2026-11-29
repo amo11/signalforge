@@ -1,0 +1,154 @@
+view: metrics.analyst_activity
+tags:
+  layer: metrics
+  domain: markets
+  source: yfinance
+  refresh: live view over gold.analyst_events
+  contains_pii: "false"
+caveats:
+  - "Events are dated by the snapshot that saw the change (event_date), not by when the analyst published it."
+  - The first event needs two snapshots, so the view is empty until the second daily run.
+cannot_answer:
+  - Which analyst or firm made a change, or individual ratings; only aggregate targets and consensus.
+  - When an analyst published a change; only the day our snapshot saw it.
+  - Changes before the job's first two daily snapshots.
+example_questions:
+  - question: Which stocks had the most net target raises this month?
+    sql: |
+      SELECT ticker, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts,
+             MEASURE(net_target_revisions) AS net
+      FROM metrics.analyst_activity
+      WHERE event_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+      GROUP BY ALL
+      ORDER BY net DESC
+  - question: How big were the average target changes, by direction?
+    sql: |
+      SELECT event_type, MEASURE(events) AS events, MEASURE(avg_change_pct) AS avg_change
+      FROM metrics.analyst_activity
+      GROUP BY ALL
+  - question: Was analyst sentiment improving or worsening each week?
+    sql: |
+      SELECT event_week, MEASURE(consensus_upgrades) AS upgrades, MEASURE(consensus_downgrades) AS downgrades,
+             MEASURE(net_target_revisions) AS net_target_revisions
+      FROM metrics.analyst_activity
+      GROUP BY ALL
+      ORDER BY event_week DESC
+  - question: How many stocks had any analyst change this month?
+    sql: |
+      SELECT MEASURE(tickers_with_events) AS tickers, MEASURE(events) AS events
+      FROM metrics.analyst_activity
+      WHERE event_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+  - question: Which companies got consensus upgrades?
+    sql: |
+      SELECT company_name, ticker, MEASURE(consensus_upgrades) AS upgrades, MEASURE(consensus_downgrades) AS downgrades
+      FROM metrics.analyst_activity
+      GROUP BY ALL
+      HAVING upgrades > 0
+      ORDER BY upgrades DESC
+  - question: Which stocks had targets cut, and by how much?
+    sql: |
+      SELECT ticker, MEASURE(target_cuts) AS cuts, MEASURE(avg_change_pct) AS avg_change
+      FROM metrics.analyst_activity
+      WHERE event_type = 'target_cut'
+      GROUP BY ALL
+      ORDER BY avg_change
+definition:
+  version: 1.1
+  comment: >
+    Analyst activity, defined once for dashboards, Genie and SQL. One source row = one analyst
+    change (target raised or cut, consensus improved or worsened) on one snapshot day
+    (gold.analyst_events), with company name from the watchlist.
+  source: ${catalog}.gold.analyst_events
+  joins:
+    - name: company
+      source: SELECT ticker, company_name FROM ${catalog}.ref.watchlist WHERE ds = (SELECT max(ds) FROM ${catalog}.ref.watchlist)
+      on: source.ticker = company.ticker
+  dimensions:
+    - name: event_date
+      expr: CAST(ds AS DATE)
+      display_name: Event date
+      comment: Snapshot day on which the change was seen.
+      synonyms: [date, day, ds]
+    - name: event_week
+      expr: CAST(DATE_TRUNC('WEEK', ds) AS DATE)
+      display_name: Event week
+      comment: Monday of the week the change was seen.
+      synonyms: [week]
+    - name: event_month
+      expr: CAST(DATE_TRUNC('MONTH', ds) AS DATE)
+      display_name: Event month
+      comment: First day of the month the change was seen.
+      synonyms: [month]
+    - name: ticker
+      expr: ticker
+      display_name: Ticker
+      comment: Exchange ticker symbol.
+      synonyms: [symbol, stock]
+    - name: company_name
+      expr: company.company_name
+      display_name: Company
+      comment: Company name from the latest watchlist snapshot.
+      synonyms: [company, name]
+    - name: event_type
+      expr: event_type
+      display_name: Event type
+      comment: "What changed: target_raised, target_cut, consensus_improved or consensus_worsened."
+      synonyms: [change, revision type]
+    - name: metric
+      expr: metric
+      display_name: Metric
+      comment: "Which measure changed: target_mean (USD) or consensus_score (1-5)."
+  measures:
+    - name: events
+      expr: COUNT(1)
+      display_name: Events
+      comment: Number of analyst changes selected.
+      format:
+        type: number
+    - name: target_raises
+      expr: COUNT(1) FILTER (WHERE event_type = 'target_raised')
+      display_name: Target raises
+      comment: Mean price target raised.
+      synonyms: [upgrades of target, raises]
+      format:
+        type: number
+    - name: target_cuts
+      expr: COUNT(1) FILTER (WHERE event_type = 'target_cut')
+      display_name: Target cuts
+      comment: Mean price target cut.
+      synonyms: [cuts, downgrades of target]
+      format:
+        type: number
+    - name: net_target_revisions
+      expr: MEASURE(target_raises) - MEASURE(target_cuts)
+      display_name: Net target revisions
+      comment: Target raises minus cuts. Positive = analysts getting more bullish on price.
+      synonyms: [net revisions]
+      format:
+        type: number
+    - name: consensus_upgrades
+      expr: COUNT(1) FILTER (WHERE event_type = 'consensus_improved')
+      display_name: Consensus upgrades
+      comment: Consensus score moved toward buy.
+      synonyms: [upgrades]
+      format:
+        type: number
+    - name: consensus_downgrades
+      expr: COUNT(1) FILTER (WHERE event_type = 'consensus_worsened')
+      display_name: Consensus downgrades
+      comment: Consensus score moved toward sell.
+      synonyms: [downgrades]
+      format:
+        type: number
+    - name: avg_change_pct
+      expr: AVG(change_pct)
+      display_name: Avg change
+      comment: Average relative change, new / old - 1. Group by event_type or metric to keep it meaningful.
+      format:
+        type: percentage
+    - name: tickers_with_events
+      expr: COUNT(DISTINCT ticker)
+      display_name: Tickers with events
+      comment: Distinct tickers that had at least one change.
+      format:
+        type: number

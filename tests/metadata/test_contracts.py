@@ -4,7 +4,8 @@ from pathlib import Path
 import pytest
 
 from signalforge.metadata import contracts as mc
-from signalforge.metadata.dictionary import CONTRACTS, OUT, render
+from signalforge.metadata import metric_views as mvm
+from signalforge.metadata.dictionary import CONTRACTS, METRIC_VIEWS, OUT, render
 from signalforge.setup.registry import all_ddl
 
 DDL = all_ddl("cat")
@@ -60,5 +61,5 @@ def test_ddl_columns_is_quote_aware():
 
 def test_data_dictionary_is_up_to_date():
     current = Path(OUT).read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert current == render(list(ALL.values())), \
+    assert current == render(list(ALL.values()), mvm.load_all(METRIC_VIEWS)), \
         "docs/DATA_DICTIONARY.md is stale: run `uv run python src/signalforge/metadata/dictionary.py`"
