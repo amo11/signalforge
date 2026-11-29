@@ -1,0 +1,90 @@
+table: gold.market_daily
+description: >
+  One row per trading day for the whole watchlist: how many stocks rose or fell, average and
+  median return, the top gainer and loser, unusual volume, average analyst upside and how
+  many targets were raised or cut. Answers "how was the market for our names today?".
+grain: one row per trading day
+ds: the trading date (America/New_York)
+refresh: daily, task build_gold of the signalforge_yfinance_daily job, right after gold.ticker_daily
+source: gold.ticker_daily
+primary_key: [ds]
+tags:
+  layer: gold
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - Covers the tickers in the watchlist (stocks and ETFs), not the whole market.
+  - "On a ticker's first day of history return_1d is NULL and counts as unchanged."
+joins:
+  - "gold.ticker_daily ON ds for the per-stock detail behind the day"
+lineage: silver
+columns:
+  tickers:
+    description: Number of tickers with a row that day.
+    unit: tickers
+  advancers:
+    description: Tickers with a positive 1-day return.
+    unit: tickers
+  decliners:
+    description: Tickers with a negative 1-day return.
+    unit: tickers
+  unchanged:
+    description: Tickers with a zero or unknown 1-day return.
+    unit: tickers
+  avg_return_1d:
+    description: Average 1-day return across the tickers (equal weight).
+    unit: ratio
+  median_return_1d:
+    description: Median 1-day return across the tickers.
+    unit: ratio
+  top_gainer:
+    description: Ticker with the highest 1-day return.
+    example: SMCI
+  top_gainer_return:
+    description: 1-day return of the top gainer.
+    unit: ratio
+  top_loser:
+    description: Ticker with the lowest 1-day return.
+    example: RIVN
+  top_loser_return:
+    description: 1-day return of the top loser.
+    unit: ratio
+  unusual_volume_count:
+    description: Tickers trading at least twice their 20-day average volume.
+    unit: tickers
+  avg_upside_vs_close:
+    description: Average upside to the analyst consensus target across tickers that have one.
+    unit: ratio
+  targets_raised:
+    description: Tickers whose consensus target was raised that day.
+    unit: tickers
+  targets_cut:
+    description: Tickers whose consensus target was cut that day.
+    unit: tickers
+  ds:
+    description: Trading date, daily partition, YYYY-MM-DD.
+    example: "2026-11-27"
+quality:
+  - name: breadth_adds_up
+    check: advancers + decliners + unchanged = tickers
+    action: fail
+    description: Every ticker is exactly one of advancer, decliner or unchanged.
+  - name: most_tickers_present
+    check: tickers >= 15
+    action: warn
+    description: Fewer than 15 of the 20 watchlist tickers on a day means a partial day; kept but counted.
+example_questions:
+  - question: How did the watchlist do on each of the last 10 trading days?
+    sql: |
+      SELECT ds, advancers, decliners, round(avg_return_1d, 4) AS avg_return, top_gainer, top_loser
+      FROM gold.market_daily
+      ORDER BY ds DESC
+      LIMIT 10
+  - question: On which days did the most stocks trade unusual volume?
+    sql: |
+      SELECT ds, unusual_volume_count, round(avg_return_1d, 4) AS avg_return
+      FROM gold.market_daily
+      ORDER BY unusual_volume_count DESC
+      LIMIT 5

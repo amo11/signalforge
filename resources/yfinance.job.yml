@@ -4,7 +4,7 @@ resources:
       name: signalforge_yfinance_daily
       description: >
         Daily. Snapshot the watchlist, pull prices, analyst targets and recommendations from
-        yfinance into bronze, then rebuild the changed silver partitions with quality rules.
+        yfinance into bronze, then rebuild the changed silver and gold partitions with quality rules.
         Needs the one-time setup job first.
       max_concurrent_runs: 1
       parameters:                                        # override per run: --params period=7d,ds=2026-11-20
@@ -13,7 +13,7 @@ resources:
         - name: ds
           default: ""                                    # empty = today in New York
         - name: full_refresh
-          default: "false"                               # "true" = rebuild every silver partition
+          default: "false"                               # "true" = rebuild every silver and gold partition
       schedule:
         quartz_cron_expression: "0 30 18 ? * MON-FRI"   # 6:30pm New York, after market close
         timezone_id: America/New_York
@@ -42,11 +42,20 @@ resources:
             parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
                          "--period={{job.parameters.period}}", "--ds={{job.parameters.ds}}"]
 
-        - task_key: silver
+        - task_key: build_silver
           depends_on: [{task_key: ingest}]
           environment_key: default
           spark_python_task:
-            python_file: ../src/signalforge/silver/job.py
-            parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
+            python_file: ../src/signalforge/common/build_job.py
+            parameters: ["--layer", "silver", "--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
+                         "--contracts_path", "${workspace.file_path}/contracts",
+                         "--ds={{job.parameters.ds}}", "--full_refresh={{job.parameters.full_refresh}}"]
+
+        - task_key: build_gold
+          depends_on: [{task_key: build_silver}]
+          environment_key: default
+          spark_python_task:
+            python_file: ../src/signalforge/common/build_job.py
+            parameters: ["--layer", "gold", "--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
                          "--contracts_path", "${workspace.file_path}/contracts",
                          "--ds={{job.parameters.ds}}", "--full_refresh={{job.parameters.full_refresh}}"]

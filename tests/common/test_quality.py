@@ -4,8 +4,9 @@ from signalforge.metadata.contracts import load_all
 from signalforge.metadata.dictionary import CONTRACTS
 from signalforge.setup.registry import all_ddl
 from signalforge.metadata.contracts import ddl_columns, ddl_table
-from signalforge.silver import quality as dq
-from signalforge.silver.specs import SPECS
+from signalforge.common import quality as dq
+from signalforge.gold.specs import SPECS as GOLD
+from signalforge.silver.specs import SPECS as SILVER
 
 CONTRACTS_BY_TABLE = {c.table: c for c in load_all(CONTRACTS)}
 RULES = [{"name": "pos", "check": "x > 0", "action": "quarantine", "description": "d"},
@@ -44,12 +45,33 @@ def test_stale_detection_includes_quarantined_partitions():
     assert "quarantine.silver_rejects WHERE table_name = 'silver.x'" in sql and "b.ts > s.ts" in sql
 
 
-@pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.table)
+@pytest.mark.parametrize("spec", SILVER + GOLD, ids=lambda s: s.table)
 def test_every_spec_has_rules_and_outputs_its_columns(spec):
     c = CONTRACTS_BY_TABLE[spec.table]
-    assert dq.rules_for(c.quality, "quarantine"), f"{spec.table} has no quarantine rules"
-    sql = spec.transform("good_v", "ds >= '2026-11-20'", "current_timestamp() AS _built_ts, 'b' AS _batch_id")
+    if spec.table.startswith("silver."):
+        assert dq.rules_for(c.quality, "quarantine"), f"{spec.table} has no quarantine rules"
+    assert c.quality, f"{spec.table} has no quality rules"
+    sql = spec.transform("good_v", "ds >= '2026-11-20'", "current_timestamp() AS _built_ts, 'b' AS _batch_id", "cat")
     ddl = next(s for s in all_ddl("cat") if ddl_table(s) == spec.table)
     for col in ddl_columns(ddl):
         assert col in sql, f"{spec.table}: transform does not produce {col}"
     assert spec.source in CONTRACTS_BY_TABLE
+
+
+def test_gold_builds_in_dependency_order_and_only_from_silver_or_gold():
+    order = [s.table for s in GOLD]
+    for i, spec in enumerate(GOLD):
+        for src in [spec.source, *[x for x, _ in spec.extra_sources]]:
+            assert src.startswith(("silver.", "gold.")), f"{spec.table} reads {src}"
+            if src.startswith("gold."):
+                assert src in order[:i], f"{spec.table} needs {src} built first"
+
+
+def test_ticker_daily_never_looks_ahead():
+    sql = GOLD[0].transform("good_v", "ds >= '2026-11-20'", "1 AS _built_ts, 'b' AS _batch_id", "cat")
+    assert sql.count("a.ds <= p.ds") == 1 and sql.count("r.ds <= p.ds") == 1
+
+
+def test_changed_since_sql():
+    sql = dq.changed_since_sql("cat", "silver.analyst_targets", "gold.ticker_daily")
+    assert "_built_ts >" in sql and "FROM cat.gold.ticker_daily" in sql

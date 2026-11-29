@@ -16,12 +16,15 @@
 # MAGIC | silver | `silver.daily_prices` | ticker × trading day | **trading date** |
 # MAGIC | silver | `silver.analyst_targets` | ticker × snapshot day | snapshot date |
 # MAGIC | silver | `silver.analyst_consensus` | ticker × month × snapshot day | snapshot date |
+# MAGIC | gold | `gold.ticker_daily` | ticker × trading day | **trading date** |
+# MAGIC | gold | `gold.analyst_events` | ticker × change × snapshot day | snapshot date |
+# MAGIC | gold | `gold.market_daily` | trading day | **trading date** |
 # MAGIC | quarantine | `quarantine.silver_rejects` | rejected row × rule | ds of the rejected row |
 # MAGIC | ops | `ops.ingest_log` | ticker × run | run date |
 # MAGIC | ops | `ops.dq_results` | rule × table × run | run date |
 # MAGIC
-# MAGIC **For analysis, use silver**: it is quality-checked and has the derived measures
-# MAGIC (returns, upside, consensus score). Bronze is the raw record.
+# MAGIC **Start from gold**: one table per question, keyed by trading date, analyst data joined
+# MAGIC as of each day (no look-ahead). Silver has the cleaned detail; bronze is the raw record.
 # MAGIC
 # MAGIC Full reference: `docs/DATA_DICTIONARY.md`.
 
@@ -82,6 +85,9 @@ display(spark.sql("""
   UNION ALL SELECT 'silver.daily_prices', max(ds), count(DISTINCT ds), count(*) FROM silver.daily_prices
   UNION ALL SELECT 'silver.analyst_targets', max(ds), count(DISTINCT ds), count(*) FROM silver.analyst_targets
   UNION ALL SELECT 'silver.analyst_consensus', max(ds), count(DISTINCT ds), count(*) FROM silver.analyst_consensus
+  UNION ALL SELECT 'gold.ticker_daily', max(ds), count(DISTINCT ds), count(*) FROM gold.ticker_daily
+  UNION ALL SELECT 'gold.analyst_events', max(ds), count(DISTINCT ds), count(*) FROM gold.analyst_events
+  UNION ALL SELECT 'gold.market_daily', max(ds), count(DISTINCT ds), count(*) FROM gold.market_daily
   UNION ALL SELECT 'ingest_log', max(ds), count(DISTINCT ds), count(*) FROM ops.ingest_log
 """))
 
@@ -134,33 +140,24 @@ for path in sorted(contracts_dir.glob("*/*.yml")):
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 4. A worked analysis: price vs analyst consensus
-# MAGIC Join prices and targets on the **same `ds`**: targets are snapshots taken the day the job
-# MAGIC ran, prices are keyed by trading date. Use the latest snapshot and the last close on or
-# MAGIC before it.
+# MAGIC ## 4. A worked analysis from gold
+# MAGIC The latest trading day for every stock, with analyst data as known that day, and the
+# MAGIC whole-watchlist summary for the last days. No joins needed: gold already did them, as of each day.
 
 # COMMAND ----------
 
 display(spark.sql("""
-  WITH t AS (
-    SELECT * FROM silver.analyst_targets WHERE ds = (SELECT max(ds) FROM silver.analyst_targets)
-  ),
-  p AS (
-    SELECT ticker, adj_close, return_1d, ds AS price_ds FROM silver.daily_prices
-    WHERE ds <= (SELECT max(ds) FROM t)
-    QUALIFY row_number() OVER (PARTITION BY ticker ORDER BY ds DESC) = 1
-  ),
-  r AS (
-    SELECT ticker, bullish_pct, consensus_score
-    FROM silver.analyst_consensus
-    WHERE ds = (SELECT max(ds) FROM silver.analyst_consensus) AND period = '0m'
-  )
-  SELECT t.ticker, p.price_ds, p.adj_close AS last_close, round(p.return_1d, 4) AS last_return,
-         t.target_mean, round(t.target_mean / p.adj_close - 1, 3) AS upside_vs_last_close,
-         round(r.bullish_pct, 2) AS bullish_pct, round(r.consensus_score, 2) AS consensus_score
-  FROM t JOIN p USING (ticker) LEFT JOIN r USING (ticker)
-  ORDER BY upside_vs_last_close DESC
+  SELECT ticker, ds, round(return_1d, 4) AS return_1d, round(return_5d, 4) AS return_5d,
+         round(volatility_20d, 4) AS volatility_20d, unusual_volume,
+         targets_snapshot_ds, round(upside_vs_close, 3) AS upside, round(consensus_score, 2) AS score
+  FROM gold.ticker_daily
+  WHERE ds = (SELECT max(ds) FROM gold.ticker_daily)
+  ORDER BY return_5d DESC
 """))
+
+# COMMAND ----------
+
+display(spark.sql("SELECT * EXCEPT (_built_ts, _batch_id) FROM gold.market_daily ORDER BY ds DESC LIMIT 10"))
 
 # COMMAND ----------
 
@@ -176,3 +173,6 @@ display(spark.sql("""
 # MAGIC - **Lineage:** every bronze row's `_batch_id` joins to `ops.ingest_log.batch_id`; every silver row's to `ops.dq_results.batch_id`.
 # MAGIC - **Missing silver rows** were either quarantined (`quarantine.silver_rejects`, with the rule) or never fetched (`ops.ingest_log`).
 # MAGIC - **Compare consensus months with `rec_month`**, not `period`.
+# MAGIC - **Gold analyst columns are as of the trading day**; they are NULL until a snapshot exists on or before
+# MAGIC   that day (e.g. the first backfill's snapshot was taken on a Saturday, after the last trading day).
+# MAGIC - **`gold.analyst_events` needs two snapshots** before the first change can appear.

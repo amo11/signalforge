@@ -13,6 +13,9 @@ Every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). The same descrip
 | [`silver.analyst_consensus`](#silveranalyst_consensus) | one row per ticker per rec_month per snapshot day | snapshot date, the day the job ran (America/New_York) |
 | [`silver.analyst_targets`](#silveranalyst_targets) | one row per ticker per snapshot day | snapshot date, the day the job ran (America/New_York) |
 | [`silver.daily_prices`](#silverdaily_prices) | one row per ticker per trading day | the trading date of the bar (exchange-local, America/New_York) |
+| [`gold.analyst_events`](#goldanalyst_events) | one row per ticker per event type per snapshot day | the snapshot date the change was first seen (America/New_York) |
+| [`gold.market_daily`](#goldmarket_daily) | one row per trading day | the trading date (America/New_York) |
+| [`gold.ticker_daily`](#goldticker_daily) | one row per ticker per trading day | the trading date (exchange-local, America/New_York) |
 | [`quarantine.silver_rejects`](#quarantinesilver_rejects) | one row per rejected source row per failed rule | the ds of the rejected source row (same meaning as in the source table) |
 | [`ops.dq_results`](#opsdq_results) | one row per rule per silver table per run | the run date (America/New_York) |
 | [`ops.ingest_log`](#opsingest_log) | one row per ticker per job run | the run date (America/New_York), i.e. the job's ds parameter |
@@ -285,8 +288,8 @@ Analyst rating mix per ticker per calendar month, as seen on each snapshot: coun
 | `bearish_pct` | Share of analysts at sell or strong sell. | ratio |  |
 | `consensus_score` | Weighted rating, 1 = strong buy ... 5 = strong sell. Lower is more bullish. | score 1-5 |  |
 | `ds` 🔑 | Snapshot date, daily partition, YYYY-MM-DD. |  | `2026-11-28` |
-| `_built_ts` | When the silver job built this row (UTC). | timestamp UTC |  |
-| `_batch_id` | Id of the silver job run that built this row. Join to ops.dq_results.batch_id. |  |  |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
 
 **Data quality rules**
 
@@ -357,8 +360,8 @@ Analyst 12-month price targets per ticker per snapshot, with upside versus the c
 | `target_mean_chg_pct` | Change in the consensus target since the previous snapshot, target_mean / prev_target_mean - 1. | ratio |  |
 | `is_changed` | True if any of low/mean/median/high moved since the previous snapshot; NULL on the first snapshot. |  |  |
 | `ds` 🔑 | Snapshot date, daily partition, YYYY-MM-DD. |  | `2026-11-28` |
-| `_built_ts` | When the silver job built this row (UTC). | timestamp UTC |  |
-| `_batch_id` | Id of the silver job run that built this row. Join to ops.dq_results.batch_id. |  |  |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
 
 **Data quality rules**
 
@@ -429,8 +432,8 @@ Clean daily price bars with the derived measures most analyses need: 1-day retur
 | `avg_volume_20d` | Average daily volume over the previous 20 trading days (excluding today). | shares |  |
 | `volume_vs_20d` | Today's volume divided by avg_volume_20d. 2.0 means twice the usual volume. | ratio |  |
 | `ds` 🔑 | Trading date of the bar, daily partition, YYYY-MM-DD. |  | `2026-11-27` |
-| `_built_ts` | When the silver job built this row (UTC). | timestamp UTC |  |
-| `_batch_id` | Id of the silver job run that built this row. Join to ops.dq_results.batch_id. |  |  |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
 
 **Data quality rules**
 
@@ -461,6 +464,242 @@ FROM silver.daily_prices
 WHERE return_1d IS NOT NULL
 GROUP BY ticker
 ORDER BY volatility_1d DESC
+```
+
+</details>
+
+## `gold.analyst_events`
+
+News-like feed of analyst changes: every time the consensus price target is raised or cut, or the consensus rating improves or worsens, one row with the old and new value, the change and a one-line description. Answers "what changed with analysts this week?".
+
+| | |
+|---|---|
+| **Grain** | one row per ticker per event type per snapshot day |
+| **`ds` means** | the snapshot date the change was first seen (America/New_York) |
+| **Primary key** | `ds, ticker, event_type` |
+| **Refresh** | daily, task build_gold of the signalforge_yfinance_daily job; rebuilds from the earliest changed silver ds onward |
+| **Source** | silver.analyst_targets (target_mean changes) and silver.analyst_consensus (current-month consensus_score changes) |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=gold`, `refresh=daily`, `source=yfinance` |
+
+**Watch out**
+
+- Events exist only from the second snapshot on, because a change needs a previous value.
+- change_pct for consensus_score is the relative change of the score; a negative value means more bullish.
+
+**Joins**
+
+- gold.ticker_daily ON ticker AND ds for the price context on that day
+
+| Column | Description | Unit / values | Example |
+|---|---|---|---|
+| `ticker` 🔑 | Exchange ticker symbol. |  | `AAPL` |
+| `event_type` 🔑 | What changed. | target_raised, target_cut, consensus_improved, consensus_worsened |  |
+| `metric` | Which measure changed. | target_mean, consensus_score |  |
+| `old_value` | Value on the previous snapshot (USD for target_mean, 1-5 score for consensus_score). |  |  |
+| `new_value` | Value on this snapshot (USD for target_mean, 1-5 score for consensus_score). |  |  |
+| `change_pct` | new_value / old_value - 1. | ratio |  |
+| `prev_snapshot_ds` | ds of the previous snapshot the change is measured against. |  | `2026-11-27` |
+| `description` | One-line human-readable summary of the event, ready to show or quote. |  | `AAPL: target raised, target mean 215.00 -> 222.00 (3.3%) since 2026-11-27` |
+| `ds` 🔑 | Snapshot date the change was seen, daily partition, YYYY-MM-DD. |  | `2026-11-30` |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
+
+**Data quality rules**
+
+| Rule | Check (true = good) | Action | Why |
+|---|---|---|---|
+| `real_change` | `old_value IS NOT NULL AND new_value IS NOT NULL AND old_value <> new_value` | fail | An event must compare two known, different values. |
+| `previous_is_earlier` | `prev_snapshot_ds < ds` | fail | The previous snapshot must be older than the event. |
+
+<details><summary><b>Q:</b> What changed with analysts in the last 7 days?</summary>
+
+```sql
+SELECT ds, ticker, event_type, description
+FROM gold.analyst_events
+WHERE ds >= date_format(date_sub(current_date(), 7), 'yyyy-MM-dd')
+ORDER BY ds DESC, abs(change_pct) DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which stocks had their price target raised the most this month?</summary>
+
+```sql
+SELECT ticker, count(*) AS raises, round(sum(change_pct), 3) AS total_change
+FROM gold.analyst_events
+WHERE event_type = 'target_raised' AND ds >= date_format(trunc(current_date(), 'MM'), 'yyyy-MM-dd')
+GROUP BY ticker
+ORDER BY total_change DESC
+```
+
+</details>
+
+## `gold.market_daily`
+
+One row per trading day for the whole watchlist: how many stocks rose or fell, average and median return, the top gainer and loser, unusual volume, average analyst upside and how many targets were raised or cut. Answers "how was the market for our names today?".
+
+| | |
+|---|---|
+| **Grain** | one row per trading day |
+| **`ds` means** | the trading date (America/New_York) |
+| **Primary key** | `ds` |
+| **Refresh** | daily, task build_gold of the signalforge_yfinance_daily job, right after gold.ticker_daily |
+| **Source** | gold.ticker_daily |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=gold`, `refresh=daily`, `source=yfinance` |
+
+**Watch out**
+
+- Covers the tickers in the watchlist (stocks and ETFs), not the whole market.
+- On a ticker's first day of history return_1d is NULL and counts as unchanged.
+
+**Joins**
+
+- gold.ticker_daily ON ds for the per-stock detail behind the day
+
+| Column | Description | Unit / values | Example |
+|---|---|---|---|
+| `tickers` | Number of tickers with a row that day. | tickers |  |
+| `advancers` | Tickers with a positive 1-day return. | tickers |  |
+| `decliners` | Tickers with a negative 1-day return. | tickers |  |
+| `unchanged` | Tickers with a zero or unknown 1-day return. | tickers |  |
+| `avg_return_1d` | Average 1-day return across the tickers (equal weight). | ratio |  |
+| `median_return_1d` | Median 1-day return across the tickers. | ratio |  |
+| `top_gainer` | Ticker with the highest 1-day return. |  | `SMCI` |
+| `top_gainer_return` | 1-day return of the top gainer. | ratio |  |
+| `top_loser` | Ticker with the lowest 1-day return. |  | `RIVN` |
+| `top_loser_return` | 1-day return of the top loser. | ratio |  |
+| `unusual_volume_count` | Tickers trading at least twice their 20-day average volume. | tickers |  |
+| `avg_upside_vs_close` | Average upside to the analyst consensus target across tickers that have one. | ratio |  |
+| `targets_raised` | Tickers whose consensus target was raised that day. | tickers |  |
+| `targets_cut` | Tickers whose consensus target was cut that day. | tickers |  |
+| `ds` 🔑 | Trading date, daily partition, YYYY-MM-DD. |  | `2026-11-27` |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
+
+**Data quality rules**
+
+| Rule | Check (true = good) | Action | Why |
+|---|---|---|---|
+| `breadth_adds_up` | `advancers + decliners + unchanged = tickers` | fail | Every ticker is exactly one of advancer, decliner or unchanged. |
+| `most_tickers_present` | `tickers >= 15` | warn | Fewer than 15 of the 20 watchlist tickers on a day means a partial day; kept but counted. |
+
+<details><summary><b>Q:</b> How did the watchlist do on each of the last 10 trading days?</summary>
+
+```sql
+SELECT ds, advancers, decliners, round(avg_return_1d, 4) AS avg_return, top_gainer, top_loser
+FROM gold.market_daily
+ORDER BY ds DESC
+LIMIT 10
+```
+
+</details>
+
+<details><summary><b>Q:</b> On which days did the most stocks trade unusual volume?</summary>
+
+```sql
+SELECT ds, unusual_volume_count, round(avg_return_1d, 4) AS avg_return
+FROM gold.market_daily
+ORDER BY unusual_volume_count DESC
+LIMIT 5
+```
+
+</details>
+
+## `gold.ticker_daily`
+
+Everything about one stock on one trading day in a single row: price and returns over 1, 5 and 20 days, volatility, unusual volume, the analyst targets and consensus as known that day, upside to the target, and flags for what changed. The default table for questions about stocks.
+
+| | |
+|---|---|
+| **Grain** | one row per ticker per trading day |
+| **`ds` means** | the trading date (exchange-local, America/New_York) |
+| **Primary key** | `ds, ticker` |
+| **Refresh** | daily, task build_gold of the signalforge_yfinance_daily job, after build_silver; rebuilds from the earliest changed silver ds onward |
+| **Source** | silver.daily_prices, with silver.analyst_targets and silver.analyst_consensus joined as of each trading day |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=gold`, `refresh=daily`, `source=yfinance` |
+
+**Watch out**
+
+- Analyst columns are AS OF the trading day: the latest snapshot on or before ds (within 30 days), never a later one. NULL when there was no snapshot yet (e.g. before the job's first run) or for ETFs.
+- target_raised / target_cut / consensus_improved / consensus_worsened are true only on the day the new snapshot arrived, so counting them over days counts changes.
+- Returns use adj_close; upside_vs_close uses the unadjusted close of that day.
+
+**Joins**
+
+- gold.analyst_events ON ticker AND ds for the description of each change
+- gold.market_daily ON ds for the whole-watchlist view of that day
+- ref.watchlist ON ticker (latest ds) for company name and asset type
+
+| Column | Description | Unit / values | Example |
+|---|---|---|---|
+| `ticker` 🔑 | Exchange ticker symbol. |  | `NVDA` |
+| `close` | Unadjusted closing price that day. | USD |  |
+| `adj_close` | Close adjusted for splits and dividends. | USD |  |
+| `volume` | Shares traded that day. | shares |  |
+| `return_1d` | 1-day return on adj_close. 0.012 = +1.2%. | ratio |  |
+| `return_5d` | Return over the last 5 trading days, adj_close / adj_close 5 rows earlier - 1. | ratio |  |
+| `return_20d` | Return over the last 20 trading days (about one month). | ratio |  |
+| `volatility_20d` | Standard deviation of the daily returns over the last 20 trading days. | ratio |  |
+| `range_pct` | Intraday range relative to the close, (high - low) / close. | ratio |  |
+| `volume_vs_20d` | Volume divided by its 20-day average. 2.0 = twice the usual volume. | ratio |  |
+| `targets_snapshot_ds` | ds of the analyst-target snapshot used for this row (on or before ds). |  | `2026-11-30` |
+| `target_low` | Lowest analyst 12-month price target as of this day. | USD |  |
+| `target_mean` | Mean analyst 12-month price target (the consensus target) as of this day. | USD |  |
+| `target_high` | Highest analyst 12-month price target as of this day. | USD |  |
+| `upside_vs_close` | Upside from this day's close to the consensus target, target_mean / close - 1. | ratio |  |
+| `target_spread_pct` | Analyst disagreement, (target_high - target_low) / target_mean. | ratio |  |
+| `consensus_snapshot_ds` | ds of the recommendation snapshot used for this row (on or before ds). |  | `2026-11-30` |
+| `consensus_score` | Current-month analyst consensus, 1 = strong buy ... 5 = strong sell. Lower is more bullish. | score 1-5 |  |
+| `bullish_pct` | Share of analysts at buy or strong buy (current month). | ratio |  |
+| `total_analysts` | Number of analysts covering the stock (current month). | analysts |  |
+| `unusual_volume` | True when volume_vs_20d is at least 2. |  |  |
+| `target_raised` | True on the day a new snapshot shows a higher consensus target than the previous one. |  |  |
+| `target_cut` | True on the day a new snapshot shows a lower consensus target than the previous one. |  |  |
+| `consensus_improved` | True on the day the consensus score fell (more bullish) versus the previous snapshot. |  |  |
+| `consensus_worsened` | True on the day the consensus score rose (more bearish) versus the previous snapshot. |  |  |
+| `ds` 🔑 | Trading date, daily partition, YYYY-MM-DD. |  | `2026-11-27` |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
+
+**Data quality rules**
+
+| Rule | Check (true = good) | Action | Why |
+|---|---|---|---|
+| `no_lookahead_targets` | `targets_snapshot_ds IS NULL OR targets_snapshot_ds <= ds` | fail | A trading day may only use analyst targets known on or before it; anything later is look-ahead bias. |
+| `no_lookahead_consensus` | `consensus_snapshot_ds IS NULL OR consensus_snapshot_ds <= ds` | fail | Same rule for the recommendation snapshot. |
+| `has_price` | `adj_close > 0 AND close > 0` | fail | Every gold row must carry a valid price. |
+| `plausible_return_20d` | `return_20d IS NULL OR abs(return_20d) < 1` | warn | A move over 100% in a month is rare and worth a look; kept but counted. |
+
+<details><summary><b>Q:</b> Which stocks had unusual volume on the latest trading day, and how did they move?</summary>
+
+```sql
+SELECT ticker, round(return_1d, 4) AS return_1d, round(volume_vs_20d, 2) AS volume_vs_20d
+FROM gold.ticker_daily
+WHERE ds = (SELECT max(ds) FROM gold.ticker_daily) AND unusual_volume
+ORDER BY volume_vs_20d DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which stocks have the most upside to the analyst consensus, and how bullish are analysts on them?</summary>
+
+```sql
+SELECT ticker, close, target_mean, round(upside_vs_close, 3) AS upside, round(consensus_score, 2) AS score,
+       round(bullish_pct, 2) AS bullish_pct
+FROM gold.ticker_daily
+WHERE ds = (SELECT max(ds) FROM gold.ticker_daily) AND upside_vs_close IS NOT NULL
+ORDER BY upside_vs_close DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> What were the best and worst performers over the last 5 trading days?</summary>
+
+```sql
+SELECT ticker, round(return_5d, 4) AS return_5d, round(volatility_20d, 4) AS volatility_20d
+FROM gold.ticker_daily
+WHERE ds = (SELECT max(ds) FROM gold.ticker_daily) AND return_5d IS NOT NULL
+ORDER BY return_5d DESC
 ```
 
 </details>
@@ -496,8 +735,8 @@ Source rows that failed a silver data quality rule, one row per (row, rule), wit
 | `ticker` | Ticker of the rejected row. |  | `NVDA` |
 | `source_row` | The full source row as JSON, for debugging. | JSON string |  |
 | `ds` 🔑 | ds of the rejected source row, daily partition, YYYY-MM-DD. |  | `2026-11-27` |
-| `_built_ts` | When the silver job built this row (UTC). | timestamp UTC |  |
-| `_batch_id` | Id of the silver job run that built this row. Join to ops.dq_results.batch_id. |  |  |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
 
 <details><summary><b>Q:</b> Which rows were rejected recently, and why?</summary>
 
