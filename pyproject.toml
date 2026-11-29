@@ -10,6 +10,8 @@ dependencies = [
     "pandas>=2.0",
     # Keep in sync with resources/yfinance.job.yml (the job's serverless environment).
     "yfinance==1.8.0",
+    # Keep in sync with resources/setup.job.yml (reads contracts/*.yml).
+    "pyyaml==6.0.2",
 ]
 
 [dependency-groups]

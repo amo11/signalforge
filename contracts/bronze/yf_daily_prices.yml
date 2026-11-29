@@ -1,0 +1,64 @@
+table: bronze.yf_daily_prices
+description: >
+  Daily OHLCV price bars for every watchlist ticker, from Yahoo Finance via yfinance. Raw
+  values as returned, one row per trading day; the base for returns, volatility and
+  price-vs-target analysis.
+grain: one row per ticker per trading day
+ds: the trading date of the bar (exchange-local, America/New_York), NOT the date the job ran
+refresh: daily 6:30pm ET Mon-Fri; each run rewrites the last 5 trading days so late or corrected bars fix themselves
+source: "Yahoo Finance via yfinance Ticker.history(interval='1d', auto_adjust=False)"
+primary_key: [ds, ticker]
+tags:
+  layer: bronze
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - Use adj_close (not close) for returns across days; close is not adjusted for splits and dividends.
+  - Only trading days exist (no weekends or market holidays such as Thanksgiving).
+  - If a ticker's fetch failed, its previous rows are carried forward unchanged (see _batch_id and ops.ingest_log).
+joins:
+  - "ref.watchlist ON ticker (latest ds) for company name and asset type"
+  - "bronze.yf_price_targets ON ticker AND ds (targets exist only on days the job ran)"
+lineage: true
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: NVDA
+  open:
+    description: First traded price of the day, unadjusted.
+    unit: USD
+  high:
+    description: Highest traded price of the day, unadjusted.
+    unit: USD
+  low:
+    description: Lowest traded price of the day, unadjusted.
+    unit: USD
+  close:
+    description: Last traded price of the day, unadjusted. Use adj_close for returns.
+    unit: USD
+  adj_close:
+    description: Close adjusted for splits and dividends. Use this for returns and charts over time.
+    unit: USD
+  volume:
+    description: Number of shares traded that day.
+    unit: shares
+  ds:
+    description: Trading date of the bar, daily partition, YYYY-MM-DD.
+    example: "2026-11-27"
+example_questions:
+  - question: What was each stock's 1-day return on the latest trading day?
+    sql: |
+      SELECT ticker, ds,
+             round(adj_close / lag(adj_close) OVER (PARTITION BY ticker ORDER BY ds) - 1, 4) AS return_1d
+      FROM bronze.yf_daily_prices
+      QUALIFY ds = max(ds) OVER ()
+      ORDER BY return_1d DESC
+  - question: Which tickers traded unusually high volume today versus their recent average?
+    sql: |
+      SELECT ticker, ds, volume,
+             round(volume / avg(volume) OVER (PARTITION BY ticker ORDER BY ds ROWS BETWEEN 5 PRECEDING AND 1 PRECEDING), 2) AS volume_vs_5d
+      FROM bronze.yf_daily_prices
+      QUALIFY ds = max(ds) OVER ()
+      ORDER BY volume_vs_5d DESC

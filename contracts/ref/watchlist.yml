@@ -1,0 +1,47 @@
+table: ref.watchlist
+description: >
+  The list of stock and ETF tickers SignalForge tracks, snapshotted once per day from
+  seeds/watchlist.csv. Every source job reads the latest snapshot to decide what to fetch.
+grain: one row per ticker per snapshot day
+ds: snapshot date (America/New_York) the watchlist was loaded
+refresh: daily, task watchlist_snapshot of the signalforge_yfinance_daily job (6:30pm ET Mon-Fri); rewrites that day's partition
+source: seeds/watchlist.csv in the git repo
+primary_key: [ds, ticker]
+tags:
+  layer: ref
+  domain: markets
+  source: seed_csv
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - Read the latest ds for the current list; older partitions show what was tracked on that day.
+  - is_active = false keeps a ticker listed but stops ingestion for it.
+joins:
+  - "Any table ON ticker. For current names/types use the latest ds: WHERE ds = (SELECT max(ds) FROM ref.watchlist)."
+columns:
+  ticker:
+    description: Exchange ticker symbol, upper case.
+    example: TSLA
+  company_name:
+    description: Company or fund name.
+    example: Tesla, Inc.
+  asset_type:
+    description: Kind of instrument. ETFs have no analyst targets or recommendations.
+    values: stock, etf
+  requires_cashtag:
+    description: True when the ticker is also a common word (e.g. HOOD), so social posts only count it when written as $TICKER.
+  is_active:
+    description: False = keep listed but stop fetching it.
+  _loaded_at:
+    description: When this snapshot row was written.
+    unit: timestamp UTC
+  ds:
+    description: Snapshot date, daily partition, YYYY-MM-DD.
+    example: "2026-11-28"
+example_questions:
+  - question: Which tickers are tracked right now, and which are ETFs?
+    sql: |
+      SELECT ticker, company_name, asset_type
+      FROM ref.watchlist
+      WHERE ds = (SELECT max(ds) FROM ref.watchlist) AND is_active
+      ORDER BY asset_type, ticker
