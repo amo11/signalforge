@@ -17,7 +17,7 @@ Every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). The same descrip
 | [`gold.market_daily`](#goldmarket_daily) | one row per trading day | the trading date (America/New_York) |
 | [`gold.ticker_daily`](#goldticker_daily) | one row per ticker per trading day | the trading date (exchange-local, America/New_York) |
 | [`quarantine.silver_rejects`](#quarantinesilver_rejects) | one row per rejected source row per failed rule | the ds of the rejected source row (same meaning as in the source table) |
-| [`ops.dq_results`](#opsdq_results) | one row per rule per silver table per run | the run date (America/New_York) |
+| [`ops.dq_results`](#opsdq_results) | one row per rule per table per build run | the run date (America/New_York) |
 | [`ops.ingest_log`](#opsingest_log) | one row per ticker per job run | the run date (America/New_York), i.e. the job's ds parameter |
 
 **Metric views** (schema `metrics`, views, so no `ds` partitions of their own): dimensions and measures defined once in Unity Catalog. Query them with `MEASURE(<measure>)` and `GROUP BY` the dimensions you want.
@@ -759,34 +759,35 @@ ORDER BY ds DESC, table_name, rule
 
 ## `ops.dq_results`
 
-Result of every data quality rule on every silver run: how many rows were checked, how many failed and whether the rule passed. Use it to watch data health over time and to explain why a silver table was not written (quality gate).
+Result of every data quality rule on every silver and gold build: how many rows were checked, how many failed and whether the rule passed. Use it to watch data health over time and to explain why a silver or gold table was not written (quality gate, fail rules).
 
 | | |
 |---|---|
-| **Grain** | one row per rule per silver table per run |
+| **Grain** | one row per rule per table per build run |
 | **`ds` means** | the run date (America/New_York) |
 | **Primary key** | `batch_id, table_name, rule` |
-| **Refresh** | append-only; every run of the silver task adds rows |
-| **Source** | the silver task (rules come from contracts/silver/*.yml) |
+| **Refresh** | append-only; every run of the build_silver and build_gold tasks adds rows |
+| **Source** | the build_silver and build_gold tasks (rules come from contracts/silver/*.yml and contracts/gold/*.yml) |
 | **Tags** | `contains_pii=false`, `domain=data_quality`, `layer=ops`, `refresh=per_run`, `source=signalforge` |
 
 **Watch out**
 
-- action = quarantine: failures were set aside in quarantine.silver_rejects. action = warn: rows were kept and only counted.
-- If a quarantine rule fails on more than 20% of rows, the run stops before writing that table.
+- action = quarantine: failures were set aside in quarantine.silver_rejects. action = warn: rows were kept and only counted. action = fail: any failure stopped that table from being written.
+- If a quarantine rule fails on more than 20% of rows, or any fail rule fails, the run stops before writing that table.
+- build_silver and build_gold are separate runs with their own batch_id; for the latest state take the latest batch per table.
 
 **Joins**
 
 - quarantine.silver_rejects ON table_name AND rule for the rejected rows
-- silver tables ON batch_id = _batch_id for the rows that run built
+- silver and gold tables ON batch_id = _batch_id for the rows that run built
 
 | Column | Description | Unit / values | Example |
 |---|---|---|---|
-| `run_ts` | When the silver run started. | timestamp UTC |  |
-| `batch_id` 🔑 | Id of the silver run; equals _batch_id on the rows it built. |  |  |
-| `table_name` 🔑 | Silver table the rule belongs to. |  | `silver.analyst_targets` |
+| `run_ts` | When the build run started. | timestamp UTC |  |
+| `batch_id` 🔑 | Id of the build run; equals _batch_id on the rows it built. |  |  |
+| `table_name` 🔑 | Silver or gold table the rule belongs to. |  | `silver.analyst_targets` |
 | `rule` 🔑 | Rule name from the table's contract. |  | `ordered_targets` |
-| `action` | What happens to failing rows. | quarantine, warn |  |
+| `action` | What happens to failing rows. | quarantine, warn, fail |  |
 | `ds_from` | First ds rebuilt by this run. |  | `2026-11-21` |
 | `ds_to` | Last ds rebuilt by this run. |  | `2026-11-28` |
 | `checked_rows` | Rows the rule was evaluated on. | rows |  |
@@ -794,12 +795,12 @@ Result of every data quality rule on every silver run: how many rows were checke
 | `passed` | True when failed_rows = 0. |  |  |
 | `ds` | Run date, daily partition, YYYY-MM-DD. |  | `2026-11-28` |
 
-<details><summary><b>Q:</b> Did every quality rule pass on the latest run?</summary>
+<details><summary><b>Q:</b> Did every quality rule pass on the latest build of each table?</summary>
 
 ```sql
 SELECT table_name, rule, action, checked_rows, failed_rows, passed
 FROM ops.dq_results
-WHERE batch_id = (SELECT max_by(batch_id, run_ts) FROM ops.dq_results)
+QUALIFY batch_id = max_by(batch_id, run_ts) OVER (PARTITION BY table_name)
 ORDER BY passed, table_name, rule
 ```
 
