@@ -28,7 +28,7 @@ Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Sch
   analyst tables, run date for `ops.ingest_log`. Check the contract before joining.
 - **Writes replace whole ds partitions** (`INSERT … REPLACE WHERE ds …`): bronze through
   `RunContext.replace_partitions`, silver and gold in `common/build.py`. Never MERGE or plain-append data
-  tables; only the `ops` logs (`ingest_log`, `dq_results`) are append-only.
+  tables; only the `ops` logs (`ingest_log`, `dq_results`, `genie_eval_results`) are append-only.
 - Check failures **before** writing; failed tickers keep their rows (`keep=`). See README → Fault tolerance.
 - Daily jobs never create objects. DDL lives in `sources/<name>/tables.py`,
   `silver/tables.py`, `gold/tables.py` or `setup/shared_tables.py` (all listed in `setup/registry.py`) and is
@@ -65,6 +65,15 @@ Caveats and `cannot_answer` are appended to the view's Unity Catalog comment (ma
 Regenerate the dictionary and run the tests; `setup` creates the view and evaluates every measure.
 - **If a question is in a view's `cannot_answer`, say so** instead of approximating it from other data.
 
+## Changing the Genie space
+Edit `genie/space.yml` (tables, instructions, sample questions, benchmarks), never the generated
+`resources/genie.space.yml`; regenerate it with `uv run python src/signalforge/genie/space.py`.
+Example SQL comes from the contracts and metric views, so improve those to teach Genie a query.
+Benchmarks must be phrased differently from every example and test what the question asks, nothing
+more. Deploy to dev and run `databricks bundle run genie_benchmarks -t dev -p <profile>` before a PR;
+results land in `ops.genie_eval_results`. If Genie misses, check whether the benchmark is wrong
+before changing the instructions.
+
 ## Adding a source
 `src/signalforge/sources/<name>/{fetch.py, tables.py, job.py}` + `resources/<name>.job.yml` +
 contracts for its tables. `fetch.py` stays pure Python (no Spark) so it can be unit-tested.
@@ -79,6 +88,8 @@ databricks bundle run setup          -t dev -p <profile>
 databricks bundle run yfinance_daily -t dev -p <profile> --params period=7d
 databricks bundle run yfinance_daily -t dev -p <profile> --only build_silver,build_gold   # rebuild derived layers
 databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=true
+uv run python src/signalforge/genie/space.py               # regenerate resources/genie.space.yml
+databricks bundle run genie_benchmarks -t dev -p <profile> # grade the Genie space
 ```
 
 ## Workflow rules

@@ -1,5 +1,6 @@
 # CD: every merge to main re-runs CI, then deploys the bundle to the prod target and runs the
-# one-time setup job (idempotent, so new tables from a new source get created automatically).
+# one-time setup job (idempotent, so new tables from a new source get created automatically),
+# then the Genie benchmarks, so a change that makes the agent worse shows up red on the merge.
 name: Deploy to prod
 
 on:
@@ -46,6 +47,10 @@ jobs:
       - name: Run setup job (create any new catalog objects)
         if: steps.detect.outputs.found == 'true'
         run: databricks bundle run setup -t prod
+
+      - name: Run Genie benchmarks (agent accuracy on the deployed space)
+        if: steps.detect.outputs.found == 'true'
+        run: databricks bundle run genie_benchmarks -t prod
 
       - name: Nothing to deploy yet
         if: steps.detect.outputs.found != 'true'

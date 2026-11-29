@@ -34,4 +34,10 @@ f"""CREATE TABLE IF NOT EXISTS {c}.ops.dq_results (
   checked_rows BIGINT, failed_rows BIGINT, passed BOOLEAN,
   ds STRING NOT NULL
 ) PARTITIONED BY (ds)""",
+
+f"""CREATE TABLE IF NOT EXISTS {c}.ops.genie_eval_results (
+  run_ts TIMESTAMP, eval_run_id STRING NOT NULL, space_id STRING, question_id STRING NOT NULL,
+  question STRING, assessment STRING, reasons STRING, expected_sql STRING, genie_sql STRING,
+  ds STRING NOT NULL
+) PARTITIONED BY (ds)""",
     ]
