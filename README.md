@@ -46,10 +46,10 @@ SignalForge turns social chatter about stocks into scored market signals (buzz, 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-  <img alt="SignalForge architecture: GitHub repo and Yahoo Finance outside Databricks; workspace files, a one-time setup job, a daily job (watchlist_snapshot, ingest, silver) and Unity Catalog bronze, silver, quarantine and ops tables inside" src="docs/images/architecture-light.png">
+  <img alt="SignalForge architecture in swimlanes: outside sources on top; inside Databricks the daily job's tasks (watchlist_snapshot, ingest, build silver) flow left to right, each above the tables it writes (ref.watchlist, bronze, silver), with logs and quality tables below" src="docs/images/architecture-light.png">
 </picture>
 
-**Dashed gray** is outside Databricks, **orange** is inside the workspace. **Blue** is deploy, **purple** is the one-time setup job, **green** is the daily run. Medallion layers flow left to right in their metal colors: **bronze** (raw, as fetched) → **silver** (clean, checked, derived); gold will be the third column. Supporting tables (`ref`, `ops`, `quarantine`) stay neutral. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
+Read it in **swimlanes**: outside sources on top; inside Databricks, the **jobs lane** runs left to right (`watchlist_snapshot → ingest → build silver`), and each task sits directly above the **tables** it writes, so the medallion layers also flow left to right in their metal colors: **bronze** (raw, as fetched) → **silver** (clean, checked, derived). Gold and the agent will be the next columns. Logs and quality tables are the bottom lane. **Blue** is deploy, **purple** is the one-time setup job and the metadata it applies, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
 
 ## What runs today
 
