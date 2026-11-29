@@ -6,7 +6,8 @@ create objects; they fail fast and point here if something is missing.
 
 Steps:
   1. Catalog, schemas (with descriptions), landing volume.
-  2. Shared ref/ops tables + the tables owned by each source in --sources (default: all).
+  2. Shared ref/ops/quarantine tables, the tables owned by each source in --sources
+     (default: all), and the silver tables (setup/registry.py lists them all).
   3. Metadata from contracts/<schema>/<table>.yml: table and column comments, tags, unit
      tags, informational primary keys. Fails if a table and its contract disagree.
   4. Read-only access on the catalog for --readers.
@@ -29,7 +30,7 @@ sys.path.insert(0, args.src_path)
 from pyspark.sql import SparkSession  # noqa: E402
 from signalforge import sources  # noqa: E402
 from signalforge.metadata import contracts as mc  # noqa: E402
-from signalforge.setup import shared_tables  # noqa: E402
+from signalforge.setup.registry import all_ddl  # noqa: E402
 from signalforge.setup.grants import READ_PRIVILEGES, parse_principals, read_grants  # noqa: E402
 
 spark = SparkSession.builder.getOrCreate()
@@ -54,7 +55,7 @@ for s, desc in SCHEMAS.items():
 spark.sql(f"CREATE VOLUME IF NOT EXISTS {c}.bronze.landing COMMENT 'Raw files from the live producer'")
 
 # 2. Tables
-ddl = shared_tables.ddl(c) + [s for name in wanted for s in sources.tables_module(name).ddl(c)]
+ddl = all_ddl(c, wanted)
 for stmt in ddl:
     spark.sql(stmt)
 created = [mc.ddl_table(s) for s in ddl]

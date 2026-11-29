@@ -18,7 +18,7 @@ from signalforge.metadata.contracts import Contract, load_all
 ROOT = Path(__file__).resolve().parents[3]
 CONTRACTS = ROOT / "contracts"
 OUT = ROOT / "docs" / "DATA_DICTIONARY.md"
-LAYERS = ["ref", "bronze", "silver", "gold", "ops"]
+LAYERS = ["ref", "bronze", "silver", "gold", "quarantine", "ops"]
 
 
 def _anchor(table: str) -> str:
@@ -45,6 +45,12 @@ def _table(c: Contract) -> str:
         key = " 🔑" if col in c.primary_key else ""
         lines.append(f"| `{col}`{key} | {' '.join(m['description'].split())} | {unit} | {ex} |")
     lines.append("")
+    if c.quality:
+        lines += ["**Data quality rules**", "", "| Rule | Check (true = good) | Action | Why |", "|---|---|---|---|"]
+        for q in c.quality:
+            check = " ".join(q["check"].split()).replace("|", "\|")
+            lines.append(f"| `{q['name']}` | `{check}` | {q['action']} | {' '.join(q['description'].split())} |")
+        lines.append("")
     for q in c.example_questions:
         lines += [f"<details><summary><b>Q:</b> {q['question']}</summary>", "", "```sql",
                   q["sql"].rstrip(), "```", "", "</details>", ""]

@@ -1,0 +1,94 @@
+table: silver.analyst_consensus
+description: >
+  Analyst rating mix per ticker per calendar month, as seen on each snapshot: counts from
+  strong buy to strong sell, total analysts, bullish/bearish share and a 1-5 consensus
+  score. Resolves bronze's relative period (0m, -1m, ...) into a real rec_month.
+grain: one row per ticker per rec_month per snapshot day
+ds: snapshot date, the day the job ran (America/New_York)
+refresh: daily, task silver of the signalforge_yfinance_daily job, after ingest; rebuilds every partition from the earliest changed bronze ds onward
+source: bronze.yf_recommendations
+primary_key: [ds, ticker, period]
+tags:
+  layer: silver
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - Compare months with rec_month, not period. The same rec_month appears in several snapshots; use the latest ds for the most recent view of it.
+  - "consensus_score: 1 = everyone strong buy, 3 = hold, 5 = everyone strong sell (lower is more bullish)."
+  - ETFs have no analyst coverage, so they have no rows.
+joins:
+  - "silver.analyst_targets ON ticker AND ds for targets on the same snapshot"
+  - "ref.watchlist ON ticker (latest ds) for company name"
+lineage: silver
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: NVDA
+  period:
+    description: Month relative to ds as Yahoo reports it. Prefer rec_month.
+    values: 0m, -1m, -2m, -3m
+  rec_month:
+    description: Calendar month the counts refer to (first day of the month), derived from ds and period.
+    example: "2026-11-01"
+  strong_buy:
+    description: Analysts rating Strong Buy.
+    unit: analysts
+  buy:
+    description: Analysts rating Buy.
+    unit: analysts
+  hold:
+    description: Analysts rating Hold.
+    unit: analysts
+  sell:
+    description: Analysts rating Sell.
+    unit: analysts
+  strong_sell:
+    description: Analysts rating Strong Sell.
+    unit: analysts
+  total_analysts:
+    description: Sum of all five rating counts.
+    unit: analysts
+  bullish_pct:
+    description: Share of analysts at buy or strong buy.
+    unit: ratio
+  bearish_pct:
+    description: Share of analysts at sell or strong sell.
+    unit: ratio
+  consensus_score:
+    description: Weighted rating, 1 = strong buy ... 5 = strong sell. Lower is more bullish.
+    unit: score 1-5
+  ds:
+    description: Snapshot date, daily partition, YYYY-MM-DD.
+    example: "2026-11-28"
+quality:
+  - name: valid_period
+    check: period RLIKE '^-?[0-9]+m$'
+    action: quarantine
+    description: period must look like 0m, -1m, -2m ... so it can be turned into a calendar month.
+  - name: non_negative_counts
+    check: strong_buy >= 0 AND buy >= 0 AND hold >= 0 AND sell >= 0 AND strong_sell >= 0
+    action: quarantine
+    description: Analyst counts cannot be negative or missing.
+  - name: has_analysts
+    check: strong_buy + buy + hold + sell + strong_sell > 0
+    action: quarantine
+    description: A month with zero analysts carries no information.
+  - name: score_in_range
+    check: consensus_score BETWEEN 1 AND 5
+    action: warn
+    description: The weighted score must fall between 1 and 5.
+example_questions:
+  - question: Which stocks do analysts rate most bullish this month?
+    sql: |
+      SELECT ticker, total_analysts, round(bullish_pct, 2) AS bullish_pct, round(consensus_score, 2) AS score
+      FROM silver.analyst_consensus
+      WHERE ds = (SELECT max(ds) FROM silver.analyst_consensus) AND period = '0m'
+      ORDER BY consensus_score
+  - question: How has NVDA's analyst consensus moved month by month?
+    sql: |
+      SELECT rec_month, total_analysts, round(bullish_pct, 2) AS bullish_pct, round(consensus_score, 2) AS score
+      FROM silver.analyst_consensus
+      WHERE ticker = 'NVDA' AND ds = (SELECT max(ds) FROM silver.analyst_consensus)
+      ORDER BY rec_month

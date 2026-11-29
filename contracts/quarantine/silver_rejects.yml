@@ -1,0 +1,49 @@
+table: quarantine.silver_rejects
+description: >
+  Source rows that failed a silver data quality rule, one row per (row, rule), with the rule
+  name and the full source row as JSON. Nothing is silently dropped: every row left out of
+  silver is here with the reason.
+grain: one row per rejected source row per failed rule
+ds: the ds of the rejected source row (same meaning as in the source table)
+refresh: daily, rebuilt together with the silver partitions it belongs to
+source: the silver task (rules come from contracts/silver/*.yml)
+primary_key: [ds, table_name, rule, row_key]
+tags:
+  layer: quarantine
+  domain: data_quality
+  source: signalforge
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - A row that fails two rules appears twice (once per rule).
+  - Rebuilt with its silver partitions, so a fixed source row disappears from here on the next run.
+joins:
+  - "ops.dq_results ON table_name AND rule for the counts per run"
+  - "The source bronze table ON ds AND ticker to see the row in context"
+lineage: silver
+columns:
+  table_name:
+    description: Silver table the row was meant for.
+    example: silver.daily_prices
+  rule:
+    description: Name of the failed rule, as defined in that table's contract.
+    example: consistent_ohlc
+  row_key:
+    description: Identifies the source row within its ds (ticker, or ticker|period).
+    example: NVDA
+  ticker:
+    description: Ticker of the rejected row.
+    example: NVDA
+  source_row:
+    description: The full source row as JSON, for debugging.
+    unit: JSON string
+  ds:
+    description: ds of the rejected source row, daily partition, YYYY-MM-DD.
+    example: "2026-11-27"
+example_questions:
+  - question: Which rows were rejected recently, and why?
+    sql: |
+      SELECT ds, table_name, rule, row_key, source_row
+      FROM quarantine.silver_rejects
+      WHERE ds >= date_format(date_sub(current_date(), 30), 'yyyy-MM-dd')
+      ORDER BY ds DESC, table_name, rule
