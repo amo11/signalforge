@@ -20,6 +20,14 @@ Every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). The same descrip
 | [`ops.dq_results`](#opsdq_results) | one row per rule per silver table per run | the run date (America/New_York) |
 | [`ops.ingest_log`](#opsingest_log) | one row per ticker per job run | the run date (America/New_York), i.e. the job's ds parameter |
 
+**Metric views** (schema `metrics`, views, so no `ds` partitions of their own): dimensions and measures defined once in Unity Catalog. Query them with `MEASURE(<measure>)` and `GROUP BY` the dimensions you want.
+
+| Metric view | Built on | Dimensions | Measures |
+|---|---|---|---|
+| [`metrics.analyst_activity`](#metricsanalyst_activity) | `gold.analyst_events`, `ref.watchlist` | 7 | 8 |
+| [`metrics.market_breadth`](#metricsmarket_breadth) | `gold.market_daily` | 4 | 12 |
+| [`metrics.stock_performance`](#metricsstock_performance) | `gold.ticker_daily`, `ref.watchlist` | 8 | 16 |
+
 ## `ref.watchlist`
 
 The list of stock and ETF tickers SignalForge tracks, snapshotted once per day from seeds/watchlist.csv. Every source job reads the latest snapshot to decide what to fetch.
@@ -851,6 +859,254 @@ FROM ops.ingest_log
 WHERE status = 'fail' AND ds >= date_format(date_sub(current_date(), 30), 'yyyy-MM-dd')
 GROUP BY ticker
 ORDER BY failures DESC
+```
+
+</details>
+
+# Metric views
+
+## `metrics.analyst_activity`
+
+Analyst activity, defined once for dashboards, Genie and SQL. One source row = one analyst change (target raised or cut, consensus improved or worsened) on one snapshot day (gold.analyst_events), with company name from the watchlist.
+
+| | |
+|---|---|
+| **Built on** | `gold.analyst_events`, `ref.watchlist` |
+| **Refresh** | live view over gold.analyst_events |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=metrics`, `refresh=live view over gold.analyst_events`, `source=yfinance` |
+
+**Watch out**
+
+- Events are dated by the snapshot that saw the change (event_date), not by when the analyst published it.
+- The first event needs two snapshots, so the view is empty until the second daily run.
+
+**Dimensions**
+
+| Dimension | Description | Expression | Synonyms |
+|---|---|---|---|
+| `event_date` | Snapshot day on which the change was seen. | `CAST(ds AS DATE)` | date, day, ds |
+| `event_week` | Monday of the week the change was seen. | `CAST(DATE_TRUNC('WEEK', ds) AS DATE)` | week |
+| `event_month` | First day of the month the change was seen. | `CAST(DATE_TRUNC('MONTH', ds) AS DATE)` | month |
+| `ticker` | Exchange ticker symbol. | `ticker` | symbol, stock |
+| `company_name` | Company name from the latest watchlist snapshot. | `company.company_name` | company, name |
+| `event_type` | What changed: target_raised, target_cut, consensus_improved or consensus_worsened. | `event_type` | change, revision type |
+| `metric` | Which measure changed: target_mean (USD) or consensus_score (1-5). | `metric` |  |
+
+**Measures**
+
+| Measure | Description | Expression | Format |
+|---|---|---|---|
+| `events` | Number of analyst changes selected. | `COUNT(1)` | number |
+| `target_raises` | Mean price target raised. | `COUNT(1) FILTER (WHERE event_type = 'target_raised')` | number |
+| `target_cuts` | Mean price target cut. | `COUNT(1) FILTER (WHERE event_type = 'target_cut')` | number |
+| `net_target_revisions` | Target raises minus cuts. Positive = analysts getting more bullish on price. | `MEASURE(target_raises) - MEASURE(target_cuts)` | number |
+| `consensus_upgrades` | Consensus score moved toward buy. | `COUNT(1) FILTER (WHERE event_type = 'consensus_improved')` | number |
+| `consensus_downgrades` | Consensus score moved toward sell. | `COUNT(1) FILTER (WHERE event_type = 'consensus_worsened')` | number |
+| `avg_change_pct` | Average relative change, new / old - 1. Group by event_type or metric to keep it meaningful. | `AVG(change_pct)` | percentage |
+| `tickers_with_events` | Distinct tickers that had at least one change. | `COUNT(DISTINCT ticker)` | number |
+
+<details><summary><b>Q:</b> Which stocks had the most net target raises this month?</summary>
+
+```sql
+SELECT ticker, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts,
+       MEASURE(net_target_revisions) AS net
+FROM metrics.analyst_activity
+WHERE event_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+GROUP BY ALL
+ORDER BY net DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> How big were the average target changes, by direction?</summary>
+
+```sql
+SELECT event_type, MEASURE(events) AS events, MEASURE(avg_change_pct) AS avg_change
+FROM metrics.analyst_activity
+GROUP BY ALL
+```
+
+</details>
+
+<details><summary><b>Q:</b> Was analyst sentiment improving or worsening each week?</summary>
+
+```sql
+SELECT event_week, MEASURE(consensus_upgrades) AS upgrades, MEASURE(consensus_downgrades) AS downgrades,
+       MEASURE(net_target_revisions) AS net_target_revisions
+FROM metrics.analyst_activity
+GROUP BY ALL
+ORDER BY event_week DESC
+```
+
+</details>
+
+## `metrics.market_breadth`
+
+Whole-watchlist market breadth, defined once for dashboards, Genie and SQL. One source row = one trading day (gold.market_daily). Slice by day, week, month or weekday; measures sum or average the selected days.
+
+| | |
+|---|---|
+| **Built on** | `gold.market_daily` |
+| **Refresh** | live view over gold.market_daily |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=metrics`, `refresh=live view over gold.market_daily`, `source=yfinance` |
+
+**Watch out**
+
+- Breadth covers the watchlist (about 20 stocks and ETFs), not the whole market.
+- Averages are of daily values: avg_return_1d is the average of each day's equal-weight watchlist return.
+
+**Dimensions**
+
+| Dimension | Description | Expression | Synonyms |
+|---|---|---|---|
+| `trading_date` | Trading day (America/New_York). | `CAST(ds AS DATE)` | date, day, ds |
+| `trading_week` | Monday of the trading week. | `CAST(DATE_TRUNC('WEEK', ds) AS DATE)` | week |
+| `trading_month` | First day of the trading month. | `CAST(DATE_TRUNC('MONTH', ds) AS DATE)` | month |
+| `weekday` | Day of the week, e.g. Monday. | `DATE_FORMAT(CAST(ds AS DATE), 'EEEE')` | day of week |
+
+**Measures**
+
+| Measure | Description | Expression | Format |
+|---|---|---|---|
+| `trading_days` | Number of trading days selected. | `COUNT(1)` | number |
+| `advancers` | Ticker-days with a positive return, summed over the selected days. | `SUM(advancers)` | number |
+| `decliners` | Ticker-days with a negative return, summed over the selected days. | `SUM(decliners)` | number |
+| `advance_decline_ratio` | Advancers divided by decliners. Above 1 = more stocks rose than fell. NULL when nothing fell. | `try_divide(MEASURE(advancers), MEASURE(decliners))` | number |
+| `avg_return_1d` | Average of each day's equal-weight watchlist return. | `AVG(avg_return_1d)` | percentage |
+| `avg_median_return_1d` | Average of each day's median return, less sensitive to one big mover. | `AVG(median_return_1d)` | percentage |
+| `up_day_share` | Share of selected days on which the watchlist's average return was positive. | `try_divide(COUNT(1) FILTER (WHERE avg_return_1d > 0), MEASURE(trading_days))` | percentage |
+| `best_day` | Trading date with the highest average watchlist return. | `MAX_BY(ds, avg_return_1d)` |  |
+| `worst_day` | Trading date with the lowest average watchlist return. | `MIN_BY(ds, avg_return_1d)` |  |
+| `unusual_volume_count` | Ticker-days trading at least twice their 20-day average volume. | `SUM(unusual_volume_count)` | number |
+| `targets_raised` | Analyst consensus targets raised, summed over the selected days. | `SUM(targets_raised)` | number |
+| `targets_cut` | Analyst consensus targets cut, summed over the selected days. | `SUM(targets_cut)` | number |
+
+<details><summary><b>Q:</b> How was breadth each week?</summary>
+
+```sql
+SELECT trading_week, MEASURE(trading_days) AS days, MEASURE(advance_decline_ratio) AS ad_ratio,
+       MEASURE(avg_return_1d) AS avg_return
+FROM metrics.market_breadth
+GROUP BY ALL
+ORDER BY trading_week DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which weekday is usually best for the watchlist?</summary>
+
+```sql
+SELECT weekday, MEASURE(avg_return_1d) AS avg_return, MEASURE(up_day_share) AS up_day_share
+FROM metrics.market_breadth
+GROUP BY ALL
+ORDER BY avg_return DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> How many analyst targets were raised vs cut this month?</summary>
+
+```sql
+SELECT MEASURE(targets_raised) AS raised, MEASURE(targets_cut) AS cut
+FROM metrics.market_breadth
+WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+```
+
+</details>
+
+## `metrics.stock_performance`
+
+Per-stock performance and analyst sentiment, defined once for dashboards, Genie and SQL. One source row = one ticker on one trading day (gold.ticker_daily), with company name and asset type from the watchlist. Slice by date, ticker, company or asset type; measures aggregate whatever is selected. Analyst data is as of each trading day (no look-ahead).
+
+| | |
+|---|---|
+| **Built on** | `gold.ticker_daily`, `ref.watchlist` |
+| **Refresh** | live view over gold.ticker_daily |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=metrics`, `refresh=live view over gold.ticker_daily`, `source=yfinance` |
+
+**Watch out**
+
+- compounded_return chains daily returns, so group it by ticker (or company). Across several tickers it multiplies their returns together, which means nothing.
+- Analyst measures cover rows that had a snapshot on or before the day (stocks, not ETFs); they are NULL before the first snapshot.
+- company_name and asset_type come from the latest watchlist snapshot.
+
+**Dimensions**
+
+| Dimension | Description | Expression | Synonyms |
+|---|---|---|---|
+| `trading_date` | Trading day (America/New_York) the row describes. | `CAST(ds AS DATE)` | date, day, ds |
+| `trading_week` | Monday of the trading week. | `CAST(DATE_TRUNC('WEEK', ds) AS DATE)` | week |
+| `trading_month` | First day of the trading month. | `CAST(DATE_TRUNC('MONTH', ds) AS DATE)` | month |
+| `ticker` | Exchange ticker symbol, e.g. NVDA. | `ticker` | symbol, stock |
+| `company_name` | Company or fund name from the latest watchlist snapshot. | `company.company_name` | company, name |
+| `asset_type` | stock or etf. ETFs have no analyst targets or recommendations. | `company.asset_type` | type, instrument type |
+| `unusual_volume` | True when the day traded at least twice its 20-day average volume. | `unusual_volume` | volume spike |
+| `has_analyst_coverage` | True when an analyst-target snapshot existed on or before the day. | `targets_snapshot_ds IS NOT NULL` |  |
+
+**Measures**
+
+| Measure | Description | Expression | Format |
+|---|---|---|---|
+| `ticker_days` | Number of ticker × trading-day rows selected. | `COUNT(1)` | number |
+| `tickers` | Number of distinct tickers selected. | `COUNT(DISTINCT ticker)` | number |
+| `avg_return_1d` | Average 1-day return (equal weight across the selected rows). | `AVG(return_1d)` | percentage |
+| `median_return_1d` | Median 1-day return of the selected rows. | `MEDIAN(return_1d)` | percentage |
+| `compounded_return` | Daily returns chained over the selected days, e.g. the return over a month. Group by ticker. | `EXP(SUM(LN(1 + return_1d))) - 1` | percentage |
+| `up_days` | Rows with a positive 1-day return. | `COUNT(1) FILTER (WHERE return_1d > 0)` | number |
+| `win_rate` | Share of days with a positive return, among days that have a return. | `try_divide(MEASURE(up_days), COUNT(return_1d))` | percentage |
+| `best_day_return` | Highest 1-day return among the selected rows. | `MAX(return_1d)` | percentage |
+| `worst_day_return` | Lowest 1-day return among the selected rows. | `MIN(return_1d)` | percentage |
+| `avg_volatility_20d` | Average of the 20-day standard deviation of daily returns. | `AVG(volatility_20d)` | percentage |
+| `unusual_volume_days` | Rows trading at least twice their 20-day average volume. | `COUNT(1) FILTER (WHERE unusual_volume)` | number |
+| `last_close` | Unadjusted close on the latest selected day. Meaningful per ticker. | `MAX_BY(close, ds)` | currency |
+| `avg_upside_vs_close` | Average upside from the close to the analyst mean target, as known that day. | `AVG(upside_vs_close)` | percentage |
+| `avg_consensus_score` | Average analyst consensus, 1 = strong sell ... 5 = strong buy, as known that day. | `AVG(consensus_score)` | number |
+| `target_raises` | Days on which the analyst mean target was raised. | `COUNT(1) FILTER (WHERE target_raised)` | number |
+| `target_cuts` | Days on which the analyst mean target was cut. | `COUNT(1) FILTER (WHERE target_cut)` | number |
+
+<details><summary><b>Q:</b> Which stocks did best over the last 5 trading days?</summary>
+
+```sql
+SELECT ticker, MEASURE(compounded_return) AS compounded_return, MEASURE(win_rate) AS win_rate
+FROM metrics.stock_performance
+WHERE trading_date > (SELECT max(CAST(ds AS DATE)) - INTERVAL 7 DAYS FROM gold.ticker_daily)
+GROUP BY ALL
+ORDER BY compounded_return DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> How volatile were stocks vs ETFs this month?</summary>
+
+```sql
+SELECT asset_type, MEASURE(avg_volatility_20d) AS avg_volatility_20d, MEASURE(avg_return_1d) AS avg_return_1d
+FROM metrics.stock_performance
+WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+GROUP BY ALL
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which stocks have the most upside to the analyst target right now?</summary>
+
+```sql
+SELECT ticker, company_name, MEASURE(last_close) AS last_close, MEASURE(avg_upside_vs_close) AS upside
+FROM metrics.stock_performance
+WHERE trading_date = (SELECT max(CAST(ds AS DATE)) FROM gold.ticker_daily) AND has_analyst_coverage
+GROUP BY ALL
+ORDER BY upside DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> How many analyst target raises and cuts were there per stock this month?</summary>
+
+```sql
+SELECT ticker, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts
+FROM metrics.stock_performance
+WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+GROUP BY ALL
+HAVING raises + cuts > 0
 ```
 
 </details>

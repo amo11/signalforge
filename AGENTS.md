@@ -13,13 +13,14 @@ Code is a Databricks Asset Bundle (`databricks.yml`, `resources/*.yml`) plus Pyt
 |---|---|
 | What each table and column means, units, keys, caveats, example SQL | [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) (generated) |
 | The source of truth for that metadata | `contracts/<schema>/<table>.yml` |
+| Governed measures (metric views) | `metric_views/<name>.yml` → `metrics.*` in Unity Catalog |
 | How to query and analyze the data | `notebooks/explore_signalforge.py` |
 | Architecture, jobs, fault tolerance, dev vs prod | [README.md](README.md) |
 | CI/CD and prod deploys | [docs/CICD.md](docs/CICD.md) |
 | Local setup (login, `.env`) | [SETUP.md](SETUP.md) |
 
 Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Schemas: `ref`,
-`bronze`, `silver`, `gold`, `quarantine`, `ops`.
+`bronze`, `silver`, `gold`, `metrics` (metric views), `quarantine`, `ops`.
 
 ## Data rules (do not break)
 - **Every table is `PARTITIONED BY (ds)`**, `ds` a STRING `YYYY-MM-DD` in America/New_York.
@@ -32,6 +33,8 @@ Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Sch
 - Daily jobs never create objects. DDL lives in `sources/<name>/tables.py`,
   `silver/tables.py`, `gold/tables.py` or `setup/shared_tables.py` (all listed in `setup/registry.py`) and is
   applied by the one-time `setup` job.
+- **For a number that a metric view defines** (returns over a period, win rate, A/D ratio, target
+  revisions), query the `metrics.*` view with `MEASURE(<name>)` and `GROUP BY` instead of re-deriving it.
 - **Answer questions from gold first** (`gold.ticker_daily`, `gold.analyst_events`, `gold.market_daily`), then silver. Never bronze for analysis.
 - **Gold joins analyst data as of each trading day** (latest snapshot on or before ds); never join a later snapshot (look-ahead). `fail` rules enforce it.
 - **Data quality rules live in the contracts** (`quality:`): `quarantine` rules run on source rows
@@ -52,6 +55,13 @@ Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Sch
 3. Regenerate the dictionary: `uv run python src/signalforge/metadata/dictionary.py`.
 4. `uv run pytest`. CI fails if a contract is missing, incomplete, disagrees with the DDL, or
    the dictionary is stale.
+
+## Adding or changing a metric view
+One file per view in `metric_views/<name>.yml`: `view: metrics.<name>`, `tags`, `caveats`, at least two
+`example_questions` that use `MEASURE()`, and `definition:` (native metric view YAML, `version: 1.1`,
+sources written as `${catalog}.<schema>.<table>`). Every dimension and measure needs `comment` and
+`display_name`; add `synonyms` for the words people use. Build on gold (joins to `ref` are fine).
+Regenerate the dictionary and run the tests; `setup` creates the view and evaluates every measure.
 
 ## Adding a source
 `src/signalforge/sources/<name>/{fetch.py, tables.py, job.py}` + `resources/<name>.job.yml` +

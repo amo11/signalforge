@@ -1,0 +1,199 @@
+view: metrics.stock_performance
+tags:
+  layer: metrics
+  domain: markets
+  source: yfinance
+  refresh: live view over gold.ticker_daily
+  contains_pii: "false"
+caveats:
+  - "compounded_return chains daily returns, so group it by ticker (or company). Across several tickers it multiplies their returns together, which means nothing."
+  - "Analyst measures cover rows that had a snapshot on or before the day (stocks, not ETFs); they are NULL before the first snapshot."
+  - "company_name and asset_type come from the latest watchlist snapshot."
+example_questions:
+  - question: Which stocks did best over the last 5 trading days?
+    sql: |
+      SELECT ticker, MEASURE(compounded_return) AS compounded_return, MEASURE(win_rate) AS win_rate
+      FROM metrics.stock_performance
+      WHERE trading_date > (SELECT max(CAST(ds AS DATE)) - INTERVAL 7 DAYS FROM gold.ticker_daily)
+      GROUP BY ALL
+      ORDER BY compounded_return DESC
+  - question: How volatile were stocks vs ETFs this month?
+    sql: |
+      SELECT asset_type, MEASURE(avg_volatility_20d) AS avg_volatility_20d, MEASURE(avg_return_1d) AS avg_return_1d
+      FROM metrics.stock_performance
+      WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+      GROUP BY ALL
+  - question: Which stocks have the most upside to the analyst target right now?
+    sql: |
+      SELECT ticker, company_name, MEASURE(last_close) AS last_close, MEASURE(avg_upside_vs_close) AS upside
+      FROM metrics.stock_performance
+      WHERE trading_date = (SELECT max(CAST(ds AS DATE)) FROM gold.ticker_daily) AND has_analyst_coverage
+      GROUP BY ALL
+      ORDER BY upside DESC
+  - question: How many analyst target raises and cuts were there per stock this month?
+    sql: |
+      SELECT ticker, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts
+      FROM metrics.stock_performance
+      WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+      GROUP BY ALL
+      HAVING raises + cuts > 0
+definition:
+  version: 1.1
+  comment: >
+    Per-stock performance and analyst sentiment, defined once for dashboards, Genie and SQL.
+    One source row = one ticker on one trading day (gold.ticker_daily), with company name and
+    asset type from the watchlist. Slice by date, ticker, company or asset type; measures
+    aggregate whatever is selected. Analyst data is as of each trading day (no look-ahead).
+  source: ${catalog}.gold.ticker_daily
+  joins:
+    - name: company
+      source: SELECT ticker, company_name, asset_type FROM ${catalog}.ref.watchlist WHERE ds = (SELECT max(ds) FROM ${catalog}.ref.watchlist)
+      on: source.ticker = company.ticker
+  dimensions:
+    - name: trading_date
+      expr: CAST(ds AS DATE)
+      display_name: Trading date
+      comment: Trading day (America/New_York) the row describes.
+      synonyms: [date, day, ds]
+    - name: trading_week
+      expr: CAST(DATE_TRUNC('WEEK', ds) AS DATE)
+      display_name: Trading week
+      comment: Monday of the trading week.
+      synonyms: [week]
+    - name: trading_month
+      expr: CAST(DATE_TRUNC('MONTH', ds) AS DATE)
+      display_name: Trading month
+      comment: First day of the trading month.
+      synonyms: [month]
+    - name: ticker
+      expr: ticker
+      display_name: Ticker
+      comment: Exchange ticker symbol, e.g. NVDA.
+      synonyms: [symbol, stock]
+    - name: company_name
+      expr: company.company_name
+      display_name: Company
+      comment: Company or fund name from the latest watchlist snapshot.
+      synonyms: [company, name]
+    - name: asset_type
+      expr: company.asset_type
+      display_name: Asset type
+      comment: "stock or etf. ETFs have no analyst targets or recommendations."
+      synonyms: [type, instrument type]
+    - name: unusual_volume
+      expr: unusual_volume
+      display_name: Unusual volume
+      comment: True when the day traded at least twice its 20-day average volume.
+      synonyms: [volume spike]
+    - name: has_analyst_coverage
+      expr: targets_snapshot_ds IS NOT NULL
+      display_name: Has analyst coverage
+      comment: True when an analyst-target snapshot existed on or before the day.
+  measures:
+    - name: ticker_days
+      expr: COUNT(1)
+      display_name: Ticker-days
+      comment: Number of ticker × trading-day rows selected.
+      format:
+        type: number
+    - name: tickers
+      expr: COUNT(DISTINCT ticker)
+      display_name: Tickers
+      comment: Number of distinct tickers selected.
+      format:
+        type: number
+    - name: avg_return_1d
+      expr: AVG(return_1d)
+      display_name: Avg daily return
+      comment: Average 1-day return (equal weight across the selected rows).
+      synonyms: [average return, mean return]
+      format:
+        type: percentage
+    - name: median_return_1d
+      expr: MEDIAN(return_1d)
+      display_name: Median daily return
+      comment: Median 1-day return of the selected rows.
+      format:
+        type: percentage
+    - name: compounded_return
+      expr: EXP(SUM(LN(1 + return_1d))) - 1
+      display_name: Compounded return
+      comment: Daily returns chained over the selected days, e.g. the return over a month. Group by ticker.
+      synonyms: [total return, cumulative return, performance]
+      format:
+        type: percentage
+    - name: up_days
+      expr: COUNT(1) FILTER (WHERE return_1d > 0)
+      display_name: Up days
+      comment: Rows with a positive 1-day return.
+      format:
+        type: number
+    - name: win_rate
+      expr: try_divide(MEASURE(up_days), COUNT(return_1d))
+      display_name: Win rate
+      comment: Share of days with a positive return, among days that have a return.
+      synonyms: [hit rate, share of up days]
+      format:
+        type: percentage
+    - name: best_day_return
+      expr: MAX(return_1d)
+      display_name: Best day
+      comment: Highest 1-day return among the selected rows.
+      format:
+        type: percentage
+    - name: worst_day_return
+      expr: MIN(return_1d)
+      display_name: Worst day
+      comment: Lowest 1-day return among the selected rows.
+      format:
+        type: percentage
+    - name: avg_volatility_20d
+      expr: AVG(volatility_20d)
+      display_name: Avg 20-day volatility
+      comment: Average of the 20-day standard deviation of daily returns.
+      synonyms: [volatility, risk]
+      format:
+        type: percentage
+    - name: unusual_volume_days
+      expr: COUNT(1) FILTER (WHERE unusual_volume)
+      display_name: Unusual volume days
+      comment: Rows trading at least twice their 20-day average volume.
+      format:
+        type: number
+    - name: last_close
+      expr: MAX_BY(close, ds)
+      display_name: Last close
+      comment: Unadjusted close on the latest selected day. Meaningful per ticker.
+      synonyms: [price, latest price]
+      format:
+        type: currency
+        currency_code: USD
+    - name: avg_upside_vs_close
+      expr: AVG(upside_vs_close)
+      display_name: Avg upside to target
+      comment: Average upside from the close to the analyst mean target, as known that day.
+      synonyms: [upside, target upside, analyst upside]
+      format:
+        type: percentage
+    - name: avg_consensus_score
+      expr: AVG(consensus_score)
+      display_name: Avg consensus score
+      comment: "Average analyst consensus, 1 = strong sell ... 5 = strong buy, as known that day."
+      synonyms: [analyst rating, consensus]
+      format:
+        type: number
+        decimal_places:
+          type: exact
+          places: 2
+    - name: target_raises
+      expr: COUNT(1) FILTER (WHERE target_raised)
+      display_name: Target raises
+      comment: Days on which the analyst mean target was raised.
+      format:
+        type: number
+    - name: target_cuts
+      expr: COUNT(1) FILTER (WHERE target_cut)
+      display_name: Target cuts
+      comment: Days on which the analyst mean target was cut.
+      format:
+        type: number

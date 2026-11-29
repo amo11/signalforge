@@ -21,6 +21,7 @@ streaming ingestion · medallion pipelines · Lakeflow orchestration · AI enric
 ![GitHub Actions](https://img.shields.io/badge/CI%2FCD-GitHub_Actions-2088FF?logo=githubactions&logoColor=white)
 ![Data](https://img.shields.io/badge/data-free_APIs-3fb950)
 ![Agentic tables](https://img.shields.io/badge/%F0%9F%A4%96_agentic-tables-8A2BE2)
+![Metric views](https://img.shields.io/badge/UC-metric_views-D4AF37)
 
 </div>
 
@@ -34,26 +35,27 @@ SignalForge turns social chatter about stocks into scored market signals (buzz, 
 3. [Tables](#tables)
 4. [Silver layer](#silver-layer)
 5. [Gold layer](#gold-layer)
-6. [Data quality](#data-quality)
-7. [Agentic tables](#agentic-tables)
-8. [Fault tolerance](#fault-tolerance)
-9. [Dev vs prod](#dev-vs-prod)
-10. [Repo layout](#repo-layout)
-11. [Getting started](#getting-started)
-12. [CI/CD](#cicd)
-13. [Roadmap](#roadmap)
+6. [Metric views](#metric-views)
+7. [Data quality](#data-quality)
+8. [Agentic tables](#agentic-tables)
+9. [Fault tolerance](#fault-tolerance)
+10. [Dev vs prod](#dev-vs-prod)
+11. [Repo layout](#repo-layout)
+12. [Getting started](#getting-started)
+13. [CI/CD](#cicd)
+14. [Roadmap](#roadmap)
 
 ## Architecture
 
-<img alt="SignalForge architecture, top down: GitHub and Yahoo Finance on top; the medallion layers down the middle (ingest, bronze, build silver, silver, build gold, gold); supporting tables (watchlist, logs, quarantine, quality results) on the right; platform and agentic metadata on the left" src="docs/images/architecture-dark.png">
+<img alt="SignalForge architecture, top down: GitHub and Yahoo Finance on top; the medallion layers down the middle (ingest, bronze, build silver, silver, build gold, gold, metric views); supporting tables (watchlist, logs, quarantine, quality results) on the right; platform and agentic metadata on the left" src="docs/images/architecture-dark.png">
 
-Read it **top down**. Sources are on top. The **medallion layers run down the middle**: each job step (green pill) sits right above the layer it writes, **bronze** (raw, as fetched) → **silver** (clean, checked, derived) → **gold** (one table per question), in their metal colors. The agent will continue further down. **Supporting tables** sit on the right, next to the step that writes them: the watchlist, the ingest log, quarantine and quality results. The **platform** is on the left: deploy, the one-time setup job, and the agentic metadata it applies to every table. **Blue** is deploy, **purple** is setup and metadata, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
+Read it **top down**. Sources are on top. The **medallion layers run down the middle**: each job step (green pill) sits right above the layer it writes, **bronze** (raw, as fetched) → **silver** (clean, checked, derived) → **gold** (one table per question) → **metrics** (governed measures as metric views), in their metal colors. The agent will continue further down. **Supporting tables** sit on the right, next to the step that writes them: the watchlist, the ingest log, quarantine and quality results. The **platform** is on the left: deploy, the one-time setup job, and the agentic metadata it applies to every table. **Blue** is deploy, **purple** is setup and metadata, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
 
 ## What runs today
 
 | Job · task | When | What it does |
 |---|---|---|
-| `setup` · `create_objects` | Once per environment, and after every prod deploy | Creates the catalog, schemas, landing volume and every table (`IF NOT EXISTS`), then grants read-only access to `readers`. |
+| `setup` · `create_objects` | Once per environment, and after every prod deploy | Creates the catalog, schemas, landing volume and every table (`IF NOT EXISTS`), applies the contracts, creates the metric views (and runs every measure once), then grants read-only access to `readers`. |
 | `yfinance_daily` · `watchlist_snapshot` | Daily | Copies `seeds/watchlist.csv` into today's `ref.watchlist` partition. |
 | `yfinance_daily` · `ingest` | Daily, 6:30pm ET Mon–Fri | Fetches prices, analyst price targets and recommendations from yfinance, logs every ticker, and rewrites the matching `ds` partitions. If more than 20% of tickers fail, it writes nothing. |
 | `yfinance_daily` · `build_silver` | Daily, after ingest | Finds the bronze partitions that changed, applies the quality rules (bad rows → quarantine), builds the silver tables and logs every rule's result. |
@@ -83,6 +85,7 @@ databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=t
 | `gold.ticker_daily` | ticker × trading day: returns 1/5/20d, volatility, analyst data as of that day, upside, change flags | trading date | replace partitions |
 | `gold.analyst_events` | ticker × change × day: target raised/cut, consensus improved/worsened, with a one-line description | snapshot date | replace partitions |
 | `gold.market_daily` | trading day: breadth, avg/median return, top gainer/loser, unusual volume, targets raised/cut | trading date | replace partitions |
+| `metrics.stock_performance` · `market_breadth` · `analyst_activity` | metric views over gold (see [Metric views](#metric-views)) | n/a (views) | live |
 | `ops.ingest_log` | ticker × run (status, row counts, error) | run date | append-only |
 | `ops.dq_results` | quality rule × table × run (checked, failed) | run date | append-only |
 
@@ -113,6 +116,33 @@ Gold is for **answers, not records**: one table per question people (and the age
 **No look-ahead.** Analyst data is joined **as of** each trading day: the latest snapshot on or before that day (within 30 days), never a later one, and two `fail` rules check it on every run. A backtest or an agent reading `ticker_daily` can never use information that wasn't known yet. Change flags fire only on the day a new snapshot arrives, so counting them counts real changes.
 
 **Same engine as silver.** Silver and gold share one build engine (`common/build.py`): change detection (including secondary inputs, e.g. a new analyst snapshot rebuilds the trading days from its date on), quality rules from the contracts, the quality gate, and one `REPLACE WHERE` commit per table. Each layer only declares its specs.
+
+## Metric views
+
+Gold answers questions; **metric views define the numbers** those answers are made of. Each is a [Unity Catalog metric view](https://docs.databricks.com/aws/en/metric-views/) over a gold table: **dimensions** to slice by and **measures** that aggregate correctly whatever is selected, defined **once**, so a dashboard, Genie and a SQL query can't disagree on what "win rate" or "advance/decline ratio" means.
+
+| Metric view | Built on | Dimensions | Measures (examples) |
+|---|---|---|---|
+| `metrics.stock_performance` | `gold.ticker_daily` + latest `ref.watchlist` (join) | date, week, month, ticker, company, asset type, unusual volume, has analyst coverage | `compounded_return`, `win_rate`, `avg_return_1d`, `median_return_1d`, `avg_volatility_20d`, `last_close`, `avg_upside_vs_close`, `avg_consensus_score`, `target_raises` (16 in total) |
+| `metrics.market_breadth` | `gold.market_daily` | date, week, month, weekday | `advance_decline_ratio`, `up_day_share`, `avg_return_1d`, `best_day`, `worst_day`, `targets_raised` (12) |
+| `metrics.analyst_activity` | `gold.analyst_events` + latest `ref.watchlist` | date, week, month, ticker, company, event type, metric | `net_target_revisions`, `target_raises`, `target_cuts`, `consensus_upgrades`, `avg_change_pct` (8) |
+
+```sql
+SELECT ticker, MEASURE(compounded_return) AS compounded_return, MEASURE(win_rate) AS win_rate
+FROM signalforge_prod.metrics.stock_performance
+WHERE trading_month = DATE '2026-11-01'
+GROUP BY ALL
+ORDER BY compounded_return DESC
+```
+
+**Why it matters.** A ratio can't be averaged: the A/D ratio for a week is `sum(advancers) / sum(decliners)`, not the average of the daily ratios, and a month's return is the daily returns chained, not summed. Metric views compute measures **after** grouping, so every slice is right. Composed measures (`win_rate = MEASURE(up_days) / days with a return`, `net_target_revisions = raises - cuts`) reuse other measures instead of copying SQL.
+
+**As code, like the contracts.** Each view is one file in [`metric_views/`](metric_views/): the native metric view YAML (version 1.1, with display names, formats and **synonyms** for Genie) plus tags and example questions. Then:
+- **CI checks every definition without Spark**: the source tables have contracts, every column an expression uses exists in that table's contract (or the joined one), every dimension and measure has a comment and display name, and `MEASURE()` only refers to measures defined above it. A typo fails the PR, not a dashboard.
+- **`setup` creates them** (`CREATE OR REPLACE VIEW … WITH METRICS`), tags them, and runs one query that evaluates every measure, so a definition Databricks rejects fails the deploy.
+- They're in the [data dictionary](docs/DATA_DICTIONARY.md#metric-views) with every dimension, measure, expression and example.
+
+Metric views are views, so they have no `ds` partitions of their own; they read the ds-partitioned gold tables live, so they're as fresh as the last `build_gold`.
 
 ## Data quality
 
@@ -150,6 +180,7 @@ Every table is built to be understood by an **AI agent** (Genie, an LLM, a noteb
 | Primary key | Informational `PRIMARY KEY` constraint | Tells agents the grain and how to join without double counting |
 | Joins and caveats | Data dictionary + notebook | e.g. "`period` is relative to `ds`; convert before comparing" |
 | **Example questions with SQL** | Data dictionary + notebook (and later Genie) | Few-shot examples of correct queries |
+| Metric views: measures, dimensions, display names, **synonyms** | `metrics.*` metric views (from `metric_views/*.yml`) | "Win rate" and "A/D ratio" mean one thing everywhere; synonyms map "total return" or "breadth" to the right measure |
 
 **Kept true automatically:**
 - The `setup` job applies the contracts on every deploy. Comments and keys are diffed first, so a no-op deploy changes nothing.
@@ -209,7 +240,7 @@ resources/
 └── yfinance.job.yml         daily job: watchlist_snapshot → ingest → build_silver → build_gold
 src/signalforge/
 ├── setup/                   create_objects.py (catalog, schemas, tables, metadata) · grants.py
-├── metadata/                contracts.py (load, validate, apply) · dictionary.py (renders the docs)
+├── metadata/                contracts.py (load, validate, apply) · metric_views.py (validate, create) · dictionary.py
 ├── ref/                     watchlist_snapshot.py
 ├── silver/                  tables.py · specs.py (one spec per silver table)
 ├── gold/                    tables.py · specs.py (one spec per gold table, as-of joins)
@@ -218,6 +249,7 @@ src/signalforge/
 └── sources/
     └── yfinance/            fetch.py (pure pandas) · tables.py (DDL) · job.py (daily ingest)
 contracts/<schema>/<table>.yml  one metadata contract per table (descriptions, units, keys, tags, examples)
+metric_views/<name>.yml      one UC metric view per file (dimensions, measures, synonyms, examples)
 notebooks/                   explore_signalforge.py: start-here usage notebook (deployed to the workspace)
 tests/                       mirrors src/, no Spark or network needed
 .github/workflows/           ci.yml · deploy.yml
@@ -252,7 +284,7 @@ Prod is never deployed by hand. GitHub Actions authenticates as a service princi
 - [x] Agentic tables: metadata as code (descriptions, units, keys, tags, example SQL), enforced in CI
 - [x] Silver: clean daily prices, analyst targets and consensus with derived measures; quality rules in contracts, quarantine, quality gate
 - [x] Gold: per-stock daily facts with as-of analyst data, analyst change events, whole-watchlist daily summary; no-look-ahead rules
-- [ ] Metric views: measures defined once in Unity Catalog
+- [x] Metric views: stock performance, market breadth and analyst activity measures defined once in Unity Catalog, checked in CI
 - [ ] Genie agent over gold
 - [ ] Bluesky Jetstream listener: live `$TICKER` posts
 - [ ] Silver for social posts: cleaning, dedupe, AI sentiment and price-target extraction

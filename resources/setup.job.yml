@@ -3,8 +3,8 @@ resources:
     setup:
       name: signalforge_setup
       description: >
-        One-time setup. Creates the catalog, schemas, landing volume and every table (shared and
-        per source). Idempotent, so re-run it after adding a source or a table. No schedule.
+        One-time setup. Creates the catalog, schemas, landing volume, every table (shared and
+        per source) and the metric views. Idempotent, so re-run it after adding a source or a table. No schedule.
       max_concurrent_runs: 1
       environments:
         - environment_key: default
@@ -19,4 +19,5 @@ resources:
             python_file: ../src/signalforge/setup/create_objects.py
             parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
                          "--contracts_path", "${workspace.file_path}/contracts",
+                         "--metric_views_path", "${workspace.file_path}/metric_views",
                          "--readers", "${var.readers}"]

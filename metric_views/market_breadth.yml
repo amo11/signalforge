@@ -1,0 +1,131 @@
+view: metrics.market_breadth
+tags:
+  layer: metrics
+  domain: markets
+  source: yfinance
+  refresh: live view over gold.market_daily
+  contains_pii: "false"
+caveats:
+  - Breadth covers the watchlist (about 20 stocks and ETFs), not the whole market.
+  - "Averages are of daily values: avg_return_1d is the average of each day's equal-weight watchlist return."
+example_questions:
+  - question: How was breadth each week?
+    sql: |
+      SELECT trading_week, MEASURE(trading_days) AS days, MEASURE(advance_decline_ratio) AS ad_ratio,
+             MEASURE(avg_return_1d) AS avg_return
+      FROM metrics.market_breadth
+      GROUP BY ALL
+      ORDER BY trading_week DESC
+  - question: Which weekday is usually best for the watchlist?
+    sql: |
+      SELECT weekday, MEASURE(avg_return_1d) AS avg_return, MEASURE(up_day_share) AS up_day_share
+      FROM metrics.market_breadth
+      GROUP BY ALL
+      ORDER BY avg_return DESC
+  - question: How many analyst targets were raised vs cut this month?
+    sql: |
+      SELECT MEASURE(targets_raised) AS raised, MEASURE(targets_cut) AS cut
+      FROM metrics.market_breadth
+      WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+definition:
+  version: 1.1
+  comment: >
+    Whole-watchlist market breadth, defined once for dashboards, Genie and SQL. One source row =
+    one trading day (gold.market_daily). Slice by day, week, month or weekday; measures sum or
+    average the selected days.
+  source: ${catalog}.gold.market_daily
+  dimensions:
+    - name: trading_date
+      expr: CAST(ds AS DATE)
+      display_name: Trading date
+      comment: Trading day (America/New_York).
+      synonyms: [date, day, ds]
+    - name: trading_week
+      expr: CAST(DATE_TRUNC('WEEK', ds) AS DATE)
+      display_name: Trading week
+      comment: Monday of the trading week.
+      synonyms: [week]
+    - name: trading_month
+      expr: CAST(DATE_TRUNC('MONTH', ds) AS DATE)
+      display_name: Trading month
+      comment: First day of the trading month.
+      synonyms: [month]
+    - name: weekday
+      expr: DATE_FORMAT(CAST(ds AS DATE), 'EEEE')
+      display_name: Weekday
+      comment: Day of the week, e.g. Monday.
+      synonyms: [day of week]
+  measures:
+    - name: trading_days
+      expr: COUNT(1)
+      display_name: Trading days
+      comment: Number of trading days selected.
+      format:
+        type: number
+    - name: advancers
+      expr: SUM(advancers)
+      display_name: Advancers
+      comment: Ticker-days with a positive return, summed over the selected days.
+      format:
+        type: number
+    - name: decliners
+      expr: SUM(decliners)
+      display_name: Decliners
+      comment: Ticker-days with a negative return, summed over the selected days.
+      format:
+        type: number
+    - name: advance_decline_ratio
+      expr: try_divide(MEASURE(advancers), MEASURE(decliners))
+      display_name: Advance/decline ratio
+      comment: Advancers divided by decliners. Above 1 = more stocks rose than fell. NULL when nothing fell.
+      synonyms: [breadth, A/D ratio]
+      format:
+        type: number
+        decimal_places:
+          type: exact
+          places: 2
+    - name: avg_return_1d
+      expr: AVG(avg_return_1d)
+      display_name: Avg daily return
+      comment: Average of each day's equal-weight watchlist return.
+      synonyms: [market return, average return]
+      format:
+        type: percentage
+    - name: avg_median_return_1d
+      expr: AVG(median_return_1d)
+      display_name: Avg median daily return
+      comment: Average of each day's median return, less sensitive to one big mover.
+      format:
+        type: percentage
+    - name: up_day_share
+      expr: try_divide(COUNT(1) FILTER (WHERE avg_return_1d > 0), MEASURE(trading_days))
+      display_name: Share of up days
+      comment: Share of selected days on which the watchlist's average return was positive.
+      format:
+        type: percentage
+    - name: best_day
+      expr: MAX_BY(ds, avg_return_1d)
+      display_name: Best day
+      comment: Trading date with the highest average watchlist return.
+    - name: worst_day
+      expr: MIN_BY(ds, avg_return_1d)
+      display_name: Worst day
+      comment: Trading date with the lowest average watchlist return.
+    - name: unusual_volume_count
+      expr: SUM(unusual_volume_count)
+      display_name: Unusual volume ticker-days
+      comment: Ticker-days trading at least twice their 20-day average volume.
+      format:
+        type: number
+    - name: targets_raised
+      expr: SUM(targets_raised)
+      display_name: Targets raised
+      comment: Analyst consensus targets raised, summed over the selected days.
+      format:
+        type: number
+    - name: targets_cut
+      expr: SUM(targets_cut)
+      display_name: Targets cut
+      comment: Analyst consensus targets cut, summed over the selected days.
+      format:
+        type: number

@@ -19,12 +19,15 @@
 # MAGIC | gold | `gold.ticker_daily` | ticker × trading day | **trading date** |
 # MAGIC | gold | `gold.analyst_events` | ticker × change × snapshot day | snapshot date |
 # MAGIC | gold | `gold.market_daily` | trading day | **trading date** |
+# MAGIC | metrics | `metrics.stock_performance`, `market_breadth`, `analyst_activity` | metric views over gold | (views; read gold live) |
 # MAGIC | quarantine | `quarantine.silver_rejects` | rejected row × rule | ds of the rejected row |
 # MAGIC | ops | `ops.ingest_log` | ticker × run | run date |
 # MAGIC | ops | `ops.dq_results` | rule × table × run | run date |
 # MAGIC
 # MAGIC **Start from gold**: one table per question, keyed by trading date, analyst data joined
 # MAGIC as of each day (no look-ahead). Silver has the cleaned detail; bronze is the raw record.
+# MAGIC For standard numbers (returns over a period, win rate, A/D ratio, target revisions) use the
+# MAGIC **`metrics.*` metric views** (section 5), so every answer uses the same definition.
 # MAGIC
 # MAGIC Full reference: `docs/DATA_DICTIONARY.md`.
 
@@ -162,7 +165,55 @@ display(spark.sql("SELECT * EXCEPT (_built_ts, _batch_id) FROM gold.market_daily
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 5. Pitfalls (read before analyzing)
+# MAGIC ## 5. Metric views: the same numbers everywhere
+# MAGIC A metric view holds **dimensions** (what to slice by) and **measures** (how to aggregate), defined once in
+# MAGIC `metric_views/*.yml`. Ask for measures with `MEASURE(<name>)` and `GROUP BY` any dimensions; the measure is
+# MAGIC computed **after** grouping, so ratios and chained returns stay correct at any level.
+
+# COMMAND ----------
+
+# What's in a metric view: its dimensions and measures, with descriptions (from the YAML in the repo)
+display(spark.sql("DESCRIBE TABLE EXTENDED metrics.stock_performance"))
+
+# COMMAND ----------
+
+# Compounded return and win rate per stock over the last 5 trading days, with company and asset type
+display(spark.sql("""
+  SELECT ticker, company_name, asset_type,
+         MEASURE(compounded_return) AS compounded_return, MEASURE(win_rate) AS win_rate,
+         MEASURE(avg_volatility_20d) AS avg_volatility_20d, MEASURE(last_close) AS last_close
+  FROM metrics.stock_performance
+  WHERE trading_date > (SELECT max(CAST(ds AS DATE)) - INTERVAL 7 DAYS FROM gold.ticker_daily)
+  GROUP BY ALL
+  ORDER BY compounded_return DESC
+"""))
+
+# COMMAND ----------
+
+# The same view at a different grain: one row per asset type per week. No new SQL for the measures.
+display(spark.sql("""
+  SELECT trading_week, asset_type, MEASURE(tickers) AS tickers,
+         MEASURE(compounded_return) AS compounded_return_all, MEASURE(avg_return_1d) AS avg_return_1d
+  FROM metrics.stock_performance
+  GROUP BY ALL
+  ORDER BY trading_week DESC, asset_type
+"""))
+
+# COMMAND ----------
+
+# Breadth by week: the A/D ratio is sum(advancers) / sum(decliners) for the week, not an average of daily ratios
+display(spark.sql("""
+  SELECT trading_week, MEASURE(trading_days) AS days, MEASURE(advance_decline_ratio) AS ad_ratio,
+         MEASURE(up_day_share) AS up_day_share, MEASURE(best_day) AS best_day
+  FROM metrics.market_breadth
+  GROUP BY ALL
+  ORDER BY trading_week DESC
+"""))
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 6. Pitfalls (read before analyzing)
 # MAGIC - **`ds` differs by table.** Prices: trading date. Targets/recommendations: the day the job ran. Log: run date.
 # MAGIC - **Use `adj_close`**, not `close`, for returns across days (splits and dividends).
 # MAGIC - **`period` is relative to `ds`** in `yf_recommendations` (`0m` = month of `ds`). Convert with
@@ -176,3 +227,6 @@ display(spark.sql("SELECT * EXCEPT (_built_ts, _batch_id) FROM gold.market_daily
 # MAGIC - **Gold analyst columns are as of the trading day**; they are NULL until a snapshot exists on or before
 # MAGIC   that day (e.g. the first backfill's snapshot was taken on a Saturday, after the last trading day).
 # MAGIC - **`gold.analyst_events` needs two snapshots** before the first change can appear.
+# MAGIC - **Metric views need `MEASURE()`**: `SELECT *` or a bare measure name fails; always `GROUP BY` the dimensions.
+# MAGIC - **`compounded_return` is per ticker**: grouped across tickers it multiplies their returns together.
+# MAGIC   Use `avg_return_1d` for a group (the asset-type cell above shows the difference).
