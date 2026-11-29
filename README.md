@@ -49,7 +49,7 @@ SignalForge turns social chatter about stocks into scored market signals (buzz, 
   <img alt="SignalForge architecture: GitHub repo and Yahoo Finance outside Databricks; workspace files, a one-time setup job, a daily job (watchlist_snapshot, ingest, silver) and Unity Catalog bronze, silver, quarantine and ops tables inside" src="docs/images/architecture-light.png">
 </picture>
 
-**Dashed gray** is outside Databricks, **orange** is inside the workspace. **Blue** is deploy, **purple** is the one-time setup job, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
+**Dashed gray** is outside Databricks, **orange** is inside the workspace. **Blue** is deploy, **purple** is the one-time setup job, **green** is the daily run. Medallion layers flow left to right in their metal colors: **bronze** (raw, as fetched) → **silver** (clean, checked, derived); gold will be the third column. Supporting tables (`ref`, `ops`, `quarantine`) stay neutral. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
 
 ## What runs today
 
