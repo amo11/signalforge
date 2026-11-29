@@ -4,7 +4,7 @@ Instructions for AI agents (Claude Code, Codex, Cursor, Copilot, …) working in
 Humans: start with [README.md](README.md).
 
 ## What this is
-SignalForge is a Databricks lakehouse: daily market data (yfinance) lands in Unity Catalog as
+SignalForge is an agentic Databricks lakehouse: daily market data (yfinance) lands in Unity Catalog as
 ds-partitioned tables, with social signals, AI enrichment and a Genie agent on the roadmap.
 Code is a Databricks Asset Bundle (`databricks.yml`, `resources/*.yml`) plus Python in `src/`.
 

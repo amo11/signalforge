@@ -1,7 +1,7 @@
 [project]
 name = "signalforge"
 version = "0.1.0"
-description = "Real-time Data + AI lakehouse on Databricks: streaming ingestion, medallion pipelines, Lakeflow orchestration, AI enrichment, Genie agent."
+description = "Agentic, real-time Data + AI lakehouse on Databricks: streaming ingestion, medallion pipelines, Lakeflow orchestration, AI enrichment, Genie agent."
 readme = "README.md"
 authors = [{ name = "Amoli Dave" }]
 # Databricks serverless environment v2 runs Python 3.11; keep local dev on the same version.

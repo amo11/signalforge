@@ -2,7 +2,7 @@
 
 # SignalForge
 
-**Real-time Data + AI lakehouse on Databricks**<br>
+**Agentic, real-time Data + AI lakehouse on Databricks**<br>
 streaming ingestion · medallion pipelines · Lakeflow orchestration · AI enrichment · Genie agent
 
 [![CI](https://github.com/amo11/signalforge/actions/workflows/ci.yml/badge.svg)](https://github.com/amo11/signalforge/actions/workflows/ci.yml)
