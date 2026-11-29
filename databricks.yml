@@ -8,6 +8,12 @@ variables:
   catalog:
     description: Unity Catalog catalog for this target
     default: signalforge_dev
+  readers:
+    description: >
+      Comma-separated principals the setup job grants read-only access (USE CATALOG,
+      USE SCHEMA, SELECT) on the catalog. Needed in prod, where the CI/CD service principal
+      owns the catalog and nobody else can see it otherwise.
+    default: account users
 
 # No workspace host or profile here, on purpose: pass -p <profile> or set
 # DATABRICKS_CONFIG_PROFILE (local), or DATABRICKS_HOST/CLIENT_ID/CLIENT_SECRET (CI). See SETUP.md.

@@ -15,4 +15,5 @@ resources:
           environment_key: default
           spark_python_task:
             python_file: ../src/signalforge/setup/create_objects.py
-            parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src"]
+            parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
+                         "--readers", "${var.readers}"]

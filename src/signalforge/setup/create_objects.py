@@ -5,7 +5,8 @@ Run once per environment (and again after adding a source or a table). It is ide
 create objects; they fail fast and point here if something is missing.
 
 Creates: the catalog, the schemas, the landing volume, the shared ref/ops tables, and the
-tables owned by each source in --sources (default: all sources).
+tables owned by each source in --sources (default: all sources). Then grants read-only
+access on the catalog to --readers, so people can query a catalog the deploy identity owns.
 
 Convention: every table is partitioned daily on ds (STRING 'YYYY-MM-DD').
 """
@@ -16,11 +17,13 @@ p = argparse.ArgumentParser()
 p.add_argument("--catalog", required=True)
 p.add_argument("--src_path", required=True)        # folder containing the signalforge package
 p.add_argument("--sources", default="")            # comma-separated, e.g. "yfinance"; empty = all
+p.add_argument("--readers", default="")            # comma-separated principals to get read-only access
 args = p.parse_args()
 sys.path.insert(0, args.src_path)
 
 from pyspark.sql import SparkSession  # noqa: E402
 from signalforge import sources  # noqa: E402
+from signalforge.setup.grants import READ_PRIVILEGES, parse_principals, read_grants  # noqa: E402
 
 spark = SparkSession.builder.getOrCreate()
 c = args.catalog
@@ -60,5 +63,11 @@ for name in wanted:
     for stmt in sources.tables_module(name).ddl(c):
         spark.sql(stmt)
     print(f"source tables ready: {name}")
+
+readers = parse_principals(args.readers)
+for stmt in read_grants(c, readers):
+    spark.sql(stmt)
+if readers:
+    print(f"read-only access ({READ_PRIVILEGES}) granted on {c} to {readers}")
 
 print(f"setup complete for catalog {c}; sources={wanted}")
