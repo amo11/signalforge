@@ -1,12 +1,12 @@
 table: ops.dq_results
 description: >
-  Result of every data quality rule on every silver run: how many rows were checked, how many
-  failed and whether the rule passed. Use it to watch data health over time and to explain
-  why a silver table was not written (quality gate).
-grain: one row per rule per silver table per run
+  Result of every data quality rule on every silver and gold build: how many rows were checked,
+  how many failed and whether the rule passed. Use it to watch data health over time and to
+  explain why a silver or gold table was not written (quality gate, fail rules).
+grain: one row per rule per table per build run
 ds: the run date (America/New_York)
-refresh: append-only; every run of the silver task adds rows
-source: the silver task (rules come from contracts/silver/*.yml)
+refresh: append-only; every run of the build_silver and build_gold tasks adds rows
+source: the build_silver and build_gold tasks (rules come from contracts/silver/*.yml and contracts/gold/*.yml)
 primary_key: [batch_id, table_name, rule]
 tags:
   layer: ops
@@ -15,26 +15,27 @@ tags:
   refresh: per_run
   contains_pii: "false"
 caveats:
-  - "action = quarantine: failures were set aside in quarantine.silver_rejects. action = warn: rows were kept and only counted."
-  - If a quarantine rule fails on more than 20% of rows, the run stops before writing that table.
+  - "action = quarantine: failures were set aside in quarantine.silver_rejects. action = warn: rows were kept and only counted. action = fail: any failure stopped that table from being written."
+  - If a quarantine rule fails on more than 20% of rows, or any fail rule fails, the run stops before writing that table.
+  - build_silver and build_gold are separate runs with their own batch_id; for the latest state take the latest batch per table.
 joins:
   - "quarantine.silver_rejects ON table_name AND rule for the rejected rows"
-  - "silver tables ON batch_id = _batch_id for the rows that run built"
+  - "silver and gold tables ON batch_id = _batch_id for the rows that run built"
 columns:
   run_ts:
-    description: When the silver run started.
+    description: When the build run started.
     unit: timestamp UTC
   batch_id:
-    description: Id of the silver run; equals _batch_id on the rows it built.
+    description: Id of the build run; equals _batch_id on the rows it built.
   table_name:
-    description: Silver table the rule belongs to.
+    description: Silver or gold table the rule belongs to.
     example: silver.analyst_targets
   rule:
     description: Rule name from the table's contract.
     example: ordered_targets
   action:
     description: What happens to failing rows.
-    values: quarantine, warn
+    values: quarantine, warn, fail
   ds_from:
     description: First ds rebuilt by this run.
     example: "2026-11-21"
@@ -53,9 +54,9 @@ columns:
     description: Run date, daily partition, YYYY-MM-DD.
     example: "2026-11-28"
 example_questions:
-  - question: Did every quality rule pass on the latest run?
+  - question: Did every quality rule pass on the latest build of each table?
     sql: |
       SELECT table_name, rule, action, checked_rows, failed_rows, passed
       FROM ops.dq_results
-      WHERE batch_id = (SELECT max_by(batch_id, run_ts) FROM ops.dq_results)
+      QUALIFY batch_id = max_by(batch_id, run_ts) OVER (PARTITION BY table_name)
       ORDER BY passed, table_name, rule
