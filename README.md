@@ -34,6 +34,8 @@ databricks bundle run setup          -t dev -p <profile>   # once: catalog, sche
 databricks bundle run yfinance_daily -t dev -p <profile>   # daily (scheduled, paused by default)
 ```
 
+**Prod** is never deployed by hand. Merging to `main` runs `.github/workflows/deploy.yml`, which deploys the `prod` target (catalog `signalforge_prod`, daily schedule on) as the `signalforge-cicd` service principal. See [docs/CICD.md](docs/CICD.md).
+
 ## Tables (catalog `signalforge_dev`)
 **Convention:** every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). For facts, `ds` is the event date; for snapshots, it's the snapshot date. Data writes replace whole `ds` partitions (`INSERT ... REPLACE WHERE ds IN (...)`), so a partition always holds exactly its latest run, and re-running or backfilling a day never duplicates. `ops.ingest_log` is the exception: it's append-only, one row per ticker per run.
 
