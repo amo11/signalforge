@@ -46,10 +46,10 @@ SignalForge turns social chatter about stocks into scored market signals (buzz, 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.png">
-  <img alt="SignalForge architecture in swimlanes: outside sources on top; inside Databricks the daily job's tasks (watchlist_snapshot, ingest, build silver) flow left to right, each above the tables it writes (ref.watchlist, bronze, silver), with logs and quality tables below" src="docs/images/architecture-light.png">
+  <img alt="SignalForge architecture, top down: GitHub and Yahoo Finance on top; the medallion layers down the middle (ingest, bronze, build silver, silver); supporting tables (watchlist, logs, quarantine, quality results) on the right; platform and agentic metadata on the left" src="docs/images/architecture-light.png">
 </picture>
 
-Read it in **swimlanes**: outside sources on top; inside Databricks, the **jobs lane** runs left to right (`watchlist_snapshot → ingest → build silver`), and each task sits directly above the **tables** it writes, so the medallion layers also flow left to right in their metal colors: **bronze** (raw, as fetched) → **silver** (clean, checked, derived). Gold and the agent will be the next columns. Logs and quality tables are the bottom lane. **Blue** is deploy, **purple** is the one-time setup job and the metadata it applies, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
+Read it **top down**. Sources are on top. The **medallion layers run down the middle**: each job step (green pill) sits right above the layer it writes, **bronze** (raw, as fetched) → **silver** (clean, checked, derived), in their metal colors. Gold and then the agent will continue further down. **Supporting tables** sit on the right, next to the step that writes them: the watchlist, the ingest log, quarantine and quality results. The **platform** is on the left: deploy, the one-time setup job, and the agentic metadata it applies to every table. **Blue** is deploy, **purple** is setup and metadata, **green** is the daily run. The only call that leaves Databricks at run time is ingest → Yahoo Finance over HTTPS.
 
 ## What runs today
 
