@@ -17,6 +17,7 @@ Steps skip themselves when the files they need (`pyproject.toml`, `databricks.ym
 - A Databricks **service principal**, `signalforge-cicd`, does every deploy (not a person).
 - Its OAuth credentials live only in the GitHub **environment `prod`** as secrets: `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`. Nothing is in git.
 - The Databricks CLI picks those env vars up automatically (OAuth machine-to-machine).
+- One-time admin setup for the principal: entitlements **`workspace-access`** (deploy files and jobs) and **`databricks-sql-access`** (look up the SQL warehouse, create the Genie space, run its benchmarks), plus `CREATE CATALOG` on the metastore.
 
 ## Data in prod
 CD deploys **code and job definitions**, not data. The prod jobs write their own data into the prod catalog on their schedule (or a manual backfill run). Dev data is never copied to prod.
