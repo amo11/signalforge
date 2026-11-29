@@ -75,6 +75,9 @@ class FetchResult:
     targets: list = field(default_factory=list)
     recs: list = field(default_factory=list)
     log: list = field(default_factory=list)   # one dict per ticker: status, rows, error
+    # Tickers whose fetch ERRORED, per output table. The writer keeps their existing rows
+    # instead of deleting them in the partition replace. A price failure counts for all three.
+    failed: dict = field(default_factory=lambda: {"prices": [], "targets": [], "recs": []})
 
     def frames(self):
         def cat(parts, cols):
@@ -104,10 +107,12 @@ def fetch_all(tickers: list[str], period: str, ds: str, pause_s: float = 0.5,
                     tg = normalize_targets(tk, t.analyst_price_targets, ds)
                 except Exception as e:
                     tg = normalize_targets(tk, None, ds); notes.append(f"targets: {type(e).__name__}: {e}")
+                    out.failed["targets"].append(tk)
                 try:
                     r = normalize_recommendations(tk, t.recommendations, ds)
                 except Exception as e:
                     r = normalize_recommendations(tk, None, ds); notes.append(f"recs: {type(e).__name__}: {e}")
+                    out.failed["recs"].append(tk)
                 out.prices.append(p); out.targets.append(tg); out.recs.append(r)
                 out.log.append({"ticker": tk, "status": "ok", "price_rows": len(p),
                                 "target_rows": len(tg), "rec_rows": len(r),
@@ -120,5 +125,7 @@ def fetch_all(tickers: list[str], period: str, ds: str, pause_s: float = 0.5,
         if last_err:
             out.log.append({"ticker": tk, "status": "fail", "price_rows": 0,
                             "target_rows": 0, "rec_rows": 0, "error": last_err[:500]})
+            for kind in out.failed:
+                out.failed[kind].append(tk)
         time.sleep(pause_s)
     return out

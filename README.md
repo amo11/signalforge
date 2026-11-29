@@ -31,11 +31,12 @@ SignalForge turns social chatter about stocks into scored market signals (buzz, 
 1. [Architecture](#architecture)
 2. [What runs today](#what-runs-today)
 3. [Tables](#tables)
-4. [Dev vs prod](#dev-vs-prod)
-5. [Repo layout](#repo-layout)
-6. [Getting started](#getting-started)
-7. [CI/CD](#cicd)
-8. [Roadmap](#roadmap)
+4. [Fault tolerance](#fault-tolerance)
+5. [Dev vs prod](#dev-vs-prod)
+6. [Repo layout](#repo-layout)
+7. [Getting started](#getting-started)
+8. [CI/CD](#cicd)
+9. [Roadmap](#roadmap)
 
 ## Architecture
 
@@ -73,6 +74,25 @@ databricks bundle run yfinance_daily -t dev -p <profile> --params ds=2026-11-20
 | `ops.ingest_log` | ticker × run (status, row counts, error) | run date | append-only |
 
 Every bronze row also carries `_ingest_ts`, `_batch_id` and `_source` for lineage.
+
+## Fault tolerance
+
+The pipeline assumes the source **will** fail: free APIs time out, rate-limit and return gaps. A bad run should never corrupt or delete good data, and recovery should need no manual work.
+
+| Failure | What happens | Why it's safe |
+|---|---|---|
+| One API call errors | Retried with exponential backoff (2 retries per ticker), then the task retries once | Transient errors usually clear up without anyone noticing |
+| One ticker keeps failing | Logged as `fail` in `ops.ingest_log`; the other tickers are written | One bad symbol never blocks the rest |
+| A failed ticker already has data in the partitions being rewritten | **Its last good rows are carried forward** into the same atomic commit, with their original `_batch_id` | One failed call never deletes history. Without this, a partition replace would drop the ticker from every day in the window |
+| Analyst data missing (e.g. ETFs) | Prices are still written; the gap is noted in the log | Optional data never costs required data |
+| More than 20% of tickers fail (source outage) | The run fails **before writing anything** | An outage can't overwrite good partitions with a half-empty batch |
+| Yahoo hasn't published today's bar yet, or revises a day | Each run re-fetches a **rolling 5-day window** and rewrites those partitions | Late and corrected data fixes itself on the next run |
+| The job dies halfway | Each table is one `INSERT … REPLACE WHERE ds IN (…)` commit | Readers see the old partition or the new one, never a mix |
+| Re-running any day (retry, backfill) | Same input, same partitions, same result | Idempotent: re-runs and backfills never duplicate |
+| A table is missing in an environment | The daily job fails fast and points to the `setup` job | Daily jobs never change the schema by accident |
+| Two prod deploys at once | Queued by the deploy workflow's concurrency group | No racing deploys |
+
+**Example:** Wednesday's run fetches Mon–Wed, and TSLA's call fails. AAPL and NVDA are rewritten as usual. TSLA's Monday and Tuesday rows are read back and written into the same commit. TSLA's Wednesday row is missing and logged as `fail`, and Thursday's run (Tue–Thu) fills it automatically. A ticker **removed from the watchlist** isn't "failed", so it correctly drops out of new partitions.
 
 ## Dev vs prod
 
@@ -126,6 +146,7 @@ Prod is never deployed by hand. GitHub Actions authenticates as a service princi
 
 - [x] Daily yfinance ingestion → bronze (dev + prod)
 - [x] CI/CD with a service-principal prod deploy
+- [x] Fault tolerance: retries, failure threshold, carry-forward for failed tickers, self-healing window
 - [ ] Bluesky Jetstream listener: live `$TICKER` posts
 - [ ] Silver: cleaning, dedupe, AI sentiment and price-target extraction
 - [ ] Gold: buzz vs price, crowd vs analyst targets, caller scorecard
