@@ -4,7 +4,7 @@ resources:
   genie_spaces:
     signalforge:
       title: SignalForge market analyst
-      description: 'Ask about the watchlist''s stocks in plain English: performance, volatility, volume, market breadth and what analysts changed. Answers come from the gold tables and metric views, with analyst data as known on each trading day. For analysis and learning only, not investment advice.'
+      description: 'Ask about the watchlist''s stocks in plain English: performance, volatility, volume, market breadth, what analysts changed and which research firms upgraded, downgraded or moved their price targets. Answers come from the gold tables and metric views, with consensus analyst data as known on each trading day. For analysis and learning only, not investment advice.'
       warehouse_id: ${var.warehouse_id}
       serialized_space:
         version: 2
@@ -19,6 +19,9 @@ resources:
           - id: 54e8eb8e589a7564ab691436b7e0b123
             question:
             - Which stocks did best over the last 5 trading days?
+          - id: 6c3eb57f16a9d71e12e42f1432a1e8a5
+            question:
+            - Which firms cut NVDA's price target most recently?
           - id: 9ff00b3d9a2e6da5e172229f6644f62c
             question:
             - Which day was the worst for the watchlist, and who fell the most?
@@ -35,6 +38,23 @@ resources:
             - column_name: ticker
               enable_format_assistance: true
               enable_entity_matching: true
+          - identifier: ${var.catalog}.gold.firm_actions
+            column_configs:
+            - column_name: action
+              enable_format_assistance: true
+              enable_entity_matching: true
+            - column_name: firm
+              enable_format_assistance: true
+              enable_entity_matching: true
+            - column_name: rating_bucket
+              enable_format_assistance: true
+              enable_entity_matching: true
+            - column_name: target_direction
+              enable_format_assistance: true
+              enable_entity_matching: true
+            - column_name: ticker
+              enable_format_assistance: true
+              enable_entity_matching: true
           - identifier: ${var.catalog}.gold.market_daily
           - identifier: ${var.catalog}.gold.ticker_daily
             column_configs:
@@ -42,6 +62,7 @@ resources:
               enable_format_assistance: true
               enable_entity_matching: true
           - identifier: ${var.catalog}.metrics.analyst_activity
+          - identifier: ${var.catalog}.metrics.firm_activity
           - identifier: ${var.catalog}.metrics.market_breadth
           - identifier: ${var.catalog}.metrics.stock_performance
           - identifier: ${var.catalog}.ref.watchlist
@@ -66,7 +87,8 @@ resources:
                 MEASURE(<measure>) and GROUP BY the dimensions. Never SELECT * from a metric view.
               - For row-level facts (a stock's close or return on a given day, the top gainer on a day, the text of
                 an analyst change) use the gold tables. ticker_daily is one row per stock per trading day;
-                market_daily is one row per trading day for the whole watchlist; analyst_events is one row per change.
+                market_daily is one row per trading day for the whole watchlist; analyst_events is one row per
+                consensus change; firm_actions is one row per research firm action.
               - Company names and asset types (stock or etf) are in ref.watchlist; use its latest ds only.
               - When a question asks which day or when something happened to a stock (its best or worst day, its
                 close on a date), answer from the rows of gold.ticker_daily and return ds. Measures such as
@@ -75,6 +97,7 @@ resources:
               ## Dates
               - ds is a STRING 'YYYY-MM-DD'. In ticker_daily and market_daily it is the trading date. In
                 analyst_events it is the day our daily snapshot saw the change, not when the analyst published it.
+                In firm_actions it is the New York date the firm published the action (it can be a weekend).
               - "Latest", "today" or "right now" means the latest ds in the table, not current_date(): there is no
                 row for weekends, holidays or today before the evening run.
               - "Last N trading days" means the last N distinct ds values. "This week" or "this month" means the
@@ -90,10 +113,20 @@ resources:
               - Prices are in USD.
 
               ## Analyst data
-              - Analyst columns are as of each trading day (the latest snapshot on or before it), so there is no
-                look-ahead. ETFs (SPY, QQQ) have no analyst data; that is expected, not missing data.
-              - If analyst results are empty, say that analyst history starts with the first daily snapshot and
-                changes need two snapshots, rather than saying nothing happened.
+              - There are two kinds, from different sets of analysts; never mix them in one number:
+                - Consensus (gold.ticker_daily analyst columns, gold.analyst_events, metrics.analyst_activity): the
+                  average target and rating mix, as of each trading day (the latest daily snapshot on or before it),
+                  so there is no look-ahead. History starts with the first snapshot; changes need two snapshots.
+                - Firm-level (gold.firm_actions, metrics.firm_activity): each research firm's upgrade, downgrade,
+                  initiation or reiteration, with its own price target, dated by when the firm published it. Use it
+                  for "which firm", "who upgraded", "when" and a firm's own target. History goes back years.
+              - A firm's current target is its latest gold.firm_actions row with a price_target (not removed).
+              - Upgrade and downgrade mean action = 'upgrade' / 'downgrade' in firm_actions. "Target raised" or "cut"
+                for a firm means target_direction = 'raised' / 'cut'; split_adjusted rows are stock splits, not opinions.
+              - Firm-level targets are in dollars of their day (not split-adjusted); compare targets of the same period.
+              - In firm_actions, "this year" or "this month" means the year or month of its latest ds.
+              - ETFs (SPY, QQQ) have no analyst data; that is expected, not missing data. If consensus results are
+                empty, say consensus changes need two daily snapshots, rather than saying nothing happened.
 
               ## Scope
               - The data covers about 20 watchlist tickers, daily, from Yahoo Finance. If a question is about other
@@ -102,9 +135,10 @@ resources:
               - Never give investment advice or predictions; describe what happened.
 
               ## What the metric views can't answer
-              - metrics.stock_performance: Forecasts (will NVDA go up?): history only. Stocks outside the ~20-ticker watchlist. Intraday moves; the finest grain is one trading day. Whether an analyst change moved the price afterwards (no event-to-forward-return measure yet). Analyst data before the job's first daily snapshot (analyst history can't be backfilled).
+              - metrics.stock_performance: Forecasts (will NVDA go up?): history only. Stocks outside the ~20-ticker watchlist. Intraday moves; the finest grain is one trading day. Whether an analyst change moved the price afterwards (no event-to-forward-return measure yet). Consensus data before the first daily snapshot; firm-level history is in gold.firm_actions.
               - metrics.market_breadth: Breadth of the whole market or of an index; only the ~20-ticker watchlist. Per-stock detail: use metrics.stock_performance. Forecasts: history only.
-              - metrics.analyst_activity: Which analyst or firm made a change, or individual ratings; only aggregate targets and consensus. When an analyst published a change; only the day our snapshot saw it. Changes before the job's first two daily snapshots.
+              - metrics.analyst_activity: Which firm made a change, or when it published it: this view is the consensus; use metrics.firm_activity or gold.firm_actions. Changes before the job's first two daily snapshots.
+              - metrics.firm_activity: A firm's current target as a measure: take its latest row in gold.firm_actions instead. Individual analysts' names; only the research firm. Ratings or targets from firms Yahoo does not list, or beyond about 1,000 actions per ticker.
           example_question_sqls:
           - id: 0a1ff476e856c466f08da1e37cdbbca1
             question:
@@ -125,6 +159,15 @@ resources:
               WHERE event_type = 'target_raised' AND ds >= date_format(trunc(current_date(), 'MM'), 'yyyy-MM-dd')
               GROUP BY ticker
               ORDER BY total_change DESC
+          - id: 10bab85b8c765daa8688234e96d6c7d3
+            question:
+            - How many firms initiated coverage of each stock?
+            sql:
+            - |
+              SELECT ticker, MEASURE(initiations) AS initiations, MEASURE(firms) AS firms
+              FROM ${var.catalog}.metrics.firm_activity
+              GROUP BY ALL
+              ORDER BY initiations DESC
           - id: 190168fed4230dea38f622585cf83805
             question:
             - Which stocks did best over the last 5 trading days?
@@ -165,6 +208,16 @@ resources:
               WHERE event_type = 'target_cut'
               GROUP BY ALL
               ORDER BY avg_change
+          - id: 2e7bdf9886d10b3669547a7814aa82e6
+            question:
+            - Which firms cut NVDA's price target most recently?
+            sql:
+            - |
+              SELECT ds, firm, to_rating, prior_price_target, price_target, round(target_chg_pct, 3) AS target_chg_pct
+              FROM ${var.catalog}.gold.firm_actions
+              WHERE ticker = 'NVDA' AND target_direction = 'cut'
+              ORDER BY action_ts DESC
+              LIMIT 10
           - id: 363bf9e4da35fd090ee72d3c19cb81db
             question:
             - Which stocks have the most upside to the analyst consensus, and how bullish are analysts on them?
@@ -175,6 +228,15 @@ resources:
               FROM ${var.catalog}.gold.ticker_daily
               WHERE ds = (SELECT max(ds) FROM ${var.catalog}.gold.ticker_daily) AND upside_vs_close IS NOT NULL
               ORDER BY upside_vs_close DESC
+          - id: 3c9babd199082fd510a0093848544641
+            question:
+            - How has the average firm rating moved year by year?
+            sql:
+            - |
+              SELECT action_year, MEASURE(avg_rating_score) AS avg_rating_score, MEASURE(actions) AS actions
+              FROM ${var.catalog}.metrics.firm_activity
+              GROUP BY ALL
+              ORDER BY action_year
           - id: 3f786e8cdef36cd11144cba62b842a74
             question:
             - Which weekday is usually best for the watchlist?
@@ -202,6 +264,16 @@ resources:
               WHERE trading_date = (SELECT max(CAST(ds AS DATE)) FROM ${var.catalog}.gold.ticker_daily) AND has_analyst_coverage
               GROUP BY ALL
               ORDER BY consensus_score DESC
+          - id: 61a851c79d83193dfc55eb3b2dd20ff8
+            question:
+            - Which firms are most active on the watchlist?
+            sql:
+            - |
+              SELECT firm, MEASURE(actions) AS actions, MEASURE(tickers_covered) AS tickers
+              FROM ${var.catalog}.metrics.firm_activity
+              GROUP BY ALL
+              ORDER BY actions DESC
+              LIMIT 10
           - id: 65721d68b635cfcf5e7b6f4e756c3ab5
             question:
             - Which stocks have the most upside to the analyst target right now?
@@ -221,6 +293,17 @@ resources:
               FROM ${var.catalog}.ref.watchlist
               WHERE ds = (SELECT max(ds) FROM ${var.catalog}.ref.watchlist) AND is_active
               ORDER BY asset_type, ticker
+          - id: 686e288a9e865fb5d2632884255442eb
+            question:
+            - Which stocks were upgraded or downgraded in the latest 30 days of data?
+            sql:
+            - |
+              SELECT ticker, count_if(action = 'upgrade') AS upgrades, count_if(action = 'downgrade') AS downgrades
+              FROM ${var.catalog}.gold.firm_actions
+              WHERE ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM ${var.catalog}.gold.firm_actions), 30), 'yyyy-MM-dd')
+              GROUP BY ticker
+              HAVING upgrades + downgrades > 0
+              ORDER BY upgrades - downgrades DESC
           - id: 6b4034eff5d6fa1812e571a1f3330388
             question:
             - What were the best and worst performers over the last 5 trading days?
@@ -249,6 +332,26 @@ resources:
               FROM ${var.catalog}.gold.analyst_events
               WHERE ds >= date_format(date_sub(current_date(), 7), 'yyyy-MM-dd')
               ORDER BY ds DESC, abs(change_pct) DESC
+          - id: 7d6d797cd8a8d67b57146294e820c828
+            question:
+            - Show the latest analyst headlines for the watchlist.
+            sql:
+            - |
+              SELECT ds, ticker, description
+              FROM ${var.catalog}.gold.firm_actions
+              ORDER BY action_ts DESC
+              LIMIT 20
+          - id: 85d2ff302a1fe03a83d70c9926de3754
+            question:
+            - What is each firm's current price target for AAPL?
+            sql:
+            - |
+              SELECT firm, ds AS as_of, to_rating, price_target
+              FROM ${var.catalog}.gold.firm_actions
+              WHERE ticker = 'AAPL' AND price_target IS NOT NULL AND target_direction <> 'removed'
+                AND ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM ${var.catalog}.gold.firm_actions), 365), 'yyyy-MM-dd')
+              QUALIFY row_number() OVER (PARTITION BY firm ORDER BY action_ts DESC) = 1
+              ORDER BY price_target DESC
           - id: 8a226fff3bb40e68ff6b4b39fcf63401
             question:
             - Which stocks had unusual volume on the latest trading day, and how did they move?
@@ -286,6 +389,15 @@ resources:
               GROUP BY ALL
               HAVING unusual_volume_days > 0
               ORDER BY unusual_volume_days DESC
+          - id: a58d4ecf54dc06429fe8d23d84d0d972
+            question:
+            - What share of firm ratings are bullish, per stock?
+            sql:
+            - |
+              SELECT company_name, ticker, MEASURE(bullish_share) AS bullish_share, MEASURE(actions) AS actions
+              FROM ${var.catalog}.metrics.firm_activity
+              GROUP BY ALL
+              ORDER BY bullish_share DESC
           - id: a881f274e29a1407683951a5c3c63a08
             question:
             - Which companies got consensus upgrades?
@@ -316,6 +428,17 @@ resources:
               FROM ${var.catalog}.metrics.market_breadth
               GROUP BY ALL
               ORDER BY trading_week DESC
+          - id: afa5a656a50328a35208d399b1fa88aa
+            question:
+            - Which stocks got the most upgrades net of downgrades this year?
+            sql:
+            - |
+              SELECT ticker, MEASURE(upgrades) AS upgrades, MEASURE(downgrades) AS downgrades,
+                     MEASURE(net_upgrades) AS net_upgrades
+              FROM ${var.catalog}.metrics.firm_activity
+              WHERE action_year = (SELECT max(year(to_date(ds))) FROM ${var.catalog}.gold.firm_actions)
+              GROUP BY ALL
+              ORDER BY net_upgrades DESC
           - id: b310b8a154f49ab7fb8865cddb8f830b
             question:
             - How many stocks had any analyst change this month?
@@ -342,6 +465,16 @@ resources:
               SELECT MEASURE(targets_raised) AS raised, MEASURE(targets_cut) AS cut
               FROM ${var.catalog}.metrics.market_breadth
               WHERE trading_month = CAST(DATE_TRUNC('MONTH', current_date()) AS DATE)
+          - id: cb93952b5def1f65f9f81710043bb7fd
+            question:
+            - Were firms raising or cutting price targets each month?
+            sql:
+            - |
+              SELECT action_month, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts,
+                     MEASURE(avg_target_change) AS avg_target_change
+              FROM ${var.catalog}.metrics.firm_activity
+              GROUP BY ALL
+              ORDER BY action_month DESC
           - id: e2f8fa828a410c489a170536ee31aec5
             question:
             - How often does each stock close up?
@@ -410,6 +543,19 @@ resources:
                 SELECT asset_type, MEASURE(avg_return_1d) AS avg_return_1d
                 FROM ${var.catalog}.metrics.stock_performance
                 GROUP BY ALL
+          - id: 130b17eb0b4fdf7913d40fe0bc602a9a
+            question:
+            - What's Morgan Stanley's latest price target on Apple?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT price_target
+                FROM ${var.catalog}.gold.firm_actions
+                WHERE ticker = 'AAPL' AND firm = 'Morgan Stanley' AND price_target IS NOT NULL
+                  AND target_direction <> 'removed'
+                ORDER BY action_ts DESC
+                LIMIT 1
           - id: 2da4f02025fc2bb94ee98834ac13e852
             question:
             - What's NVDA's win rate?
@@ -486,6 +632,29 @@ resources:
               - |
                 SELECT MEASURE(target_raises) AS target_raises
                 FROM ${var.catalog}.metrics.analyst_activity
+          - id: c5047a374fda88a1a9df771df6552331
+            question:
+            - Which research firm has published the most notes on NVDA?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT firm, count(*) AS actions
+                FROM ${var.catalog}.gold.firm_actions
+                WHERE ticker = 'NVDA'
+                GROUP BY firm
+                ORDER BY actions DESC
+                LIMIT 1
+          - id: c76587210d239a03914b3fdce9d78618
+            question:
+            - How many times was Tesla downgraded in 2025?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT MEASURE(downgrades) AS downgrades
+                FROM ${var.catalog}.metrics.firm_activity
+                WHERE ticker = 'TSLA' AND action_year = 2025
           - id: c9552b1183ff586f7e2316c515c5874e
             question:
             - Which stocks traded more than twice their usual volume, and on which days?
@@ -497,6 +666,19 @@ resources:
                 FROM ${var.catalog}.gold.ticker_daily
                 WHERE unusual_volume
                 ORDER BY ds, ticker
+          - id: c9d1a68fdd05de78e5f2c8c2f9676a20
+            question:
+            - Which stock had the most firm price target cuts this month?
+            answer:
+            - format: SQL
+              content:
+              - |
+                SELECT ticker, MEASURE(target_cuts) AS target_cuts
+                FROM ${var.catalog}.metrics.firm_activity
+                WHERE action_month = (SELECT max(CAST(DATE_TRUNC('MONTH', ds) AS DATE)) FROM ${var.catalog}.gold.firm_actions)
+                GROUP BY ALL
+                ORDER BY target_cuts DESC
+                LIMIT 1
           - id: da124e7ffe7b3228740a1b0e5d20c82a
             question:
             - Which stock is the most volatile right now?

@@ -1,0 +1,220 @@
+view: metrics.firm_activity
+tags:
+  layer: metrics
+  domain: markets
+  source: yfinance
+  refresh: live view over gold.firm_actions
+  contains_pii: "false"
+caveats:
+  - "Firm-level actions, dated by when each firm published (action_date); different analysts from the consensus in metrics.analyst_activity."
+  - "Targets are in dollars of their day (not split-adjusted); target raises, cuts and avg_target_change leave splits out."
+cannot_answer:
+  - "A firm's current target as a measure: take its latest row in gold.firm_actions instead."
+  - "Individual analysts' names; only the research firm."
+  - Ratings or targets from firms Yahoo does not list, or beyond about 1,000 actions per ticker.
+example_questions:
+  - question: Which stocks got the most upgrades net of downgrades this year?
+    sql: |
+      SELECT ticker, MEASURE(upgrades) AS upgrades, MEASURE(downgrades) AS downgrades,
+             MEASURE(net_upgrades) AS net_upgrades
+      FROM metrics.firm_activity
+      WHERE action_year = (SELECT max(year(to_date(ds))) FROM gold.firm_actions)
+      GROUP BY ALL
+      ORDER BY net_upgrades DESC
+  - question: Which firms are most active on the watchlist?
+    sql: |
+      SELECT firm, MEASURE(actions) AS actions, MEASURE(tickers_covered) AS tickers
+      FROM metrics.firm_activity
+      GROUP BY ALL
+      ORDER BY actions DESC
+      LIMIT 10
+  - question: Were firms raising or cutting price targets each month?
+    sql: |
+      SELECT action_month, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts,
+             MEASURE(avg_target_change) AS avg_target_change
+      FROM metrics.firm_activity
+      GROUP BY ALL
+      ORDER BY action_month DESC
+  - question: What share of firm ratings are bullish, per stock?
+    sql: |
+      SELECT company_name, ticker, MEASURE(bullish_share) AS bullish_share, MEASURE(actions) AS actions
+      FROM metrics.firm_activity
+      GROUP BY ALL
+      ORDER BY bullish_share DESC
+  - question: How many firms initiated coverage of each stock?
+    sql: |
+      SELECT ticker, MEASURE(initiations) AS initiations, MEASURE(firms) AS firms
+      FROM metrics.firm_activity
+      GROUP BY ALL
+      ORDER BY initiations DESC
+  - question: How has the average firm rating moved year by year?
+    sql: |
+      SELECT action_year, MEASURE(avg_rating_score) AS avg_rating_score, MEASURE(actions) AS actions
+      FROM metrics.firm_activity
+      GROUP BY ALL
+      ORDER BY action_year
+definition:
+  version: 1.1
+  comment: >
+    Firm-level analyst activity, defined once for dashboards, Genie and SQL. One source row = one
+    action by one research firm on one stock (gold.firm_actions), dated by when the firm
+    published it, with company name from the watchlist.
+  source: ${catalog}.gold.firm_actions
+  joins:
+    - name: company
+      source: SELECT ticker, company_name FROM ${catalog}.ref.watchlist WHERE ds = (SELECT max(ds) FROM ${catalog}.ref.watchlist)
+      on: source.ticker = company.ticker
+  dimensions:
+    - name: action_date
+      expr: CAST(ds AS DATE)
+      display_name: Action date
+      comment: New York date the firm published the action.
+      synonyms: [date, day, ds]
+    - name: action_week
+      expr: CAST(DATE_TRUNC('WEEK', ds) AS DATE)
+      display_name: Action week
+      comment: Monday of the week of the action.
+      synonyms: [week]
+    - name: action_month
+      expr: CAST(DATE_TRUNC('MONTH', ds) AS DATE)
+      display_name: Action month
+      comment: First day of the month of the action.
+      synonyms: [month]
+    - name: action_year
+      expr: year(CAST(ds AS DATE))
+      display_name: Action year
+      comment: Calendar year of the action.
+      synonyms: [year]
+    - name: ticker
+      expr: ticker
+      display_name: Ticker
+      comment: Exchange ticker symbol.
+      synonyms: [symbol, stock]
+    - name: company_name
+      expr: company.company_name
+      display_name: Company
+      comment: Company name from the latest watchlist snapshot.
+      synonyms: [company, name]
+    - name: firm
+      expr: firm
+      display_name: Firm
+      comment: Research firm (broker) that published the action.
+      synonyms: [broker, bank, analyst firm, research firm]
+    - name: action
+      expr: action
+      display_name: Action
+      comment: "What the firm did with its rating: upgrade, downgrade, initiate, maintain or reiterate."
+      synonyms: [rating action]
+    - name: rating_bucket
+      expr: rating_bucket
+      display_name: Rating
+      comment: "Rating after the action as a bucket: strong_buy, buy, hold, sell, strong_sell."
+      synonyms: [rating, recommendation]
+    - name: target_direction
+      expr: target_direction
+      display_name: Target direction
+      comment: "What happened to the firm's price target: raised, cut, unchanged, new, removed, split_adjusted, none."
+      synonyms: [target change]
+  measures:
+    - name: actions
+      expr: COUNT(1)
+      display_name: Actions
+      comment: Number of firm actions selected.
+      synonyms: [analyst actions, notes, calls]
+      format:
+        type: number
+    - name: upgrades
+      expr: COUNT(1) FILTER (WHERE action = 'upgrade')
+      display_name: Upgrades
+      comment: Rating upgrades by a firm.
+      synonyms: [rating upgrades]
+      format:
+        type: number
+    - name: downgrades
+      expr: COUNT(1) FILTER (WHERE action = 'downgrade')
+      display_name: Downgrades
+      comment: Rating downgrades by a firm.
+      synonyms: [rating downgrades]
+      format:
+        type: number
+    - name: net_upgrades
+      expr: MEASURE(upgrades) - MEASURE(downgrades)
+      display_name: Net upgrades
+      comment: Upgrades minus downgrades. Positive = firms turning more bullish.
+      synonyms: [net rating changes]
+      format:
+        type: number
+    - name: initiations
+      expr: COUNT(1) FILTER (WHERE action = 'initiate')
+      display_name: Initiations
+      comment: Firms starting coverage of a stock.
+      synonyms: [new coverage, initiated coverage]
+      format:
+        type: number
+    - name: target_raises
+      expr: COUNT(1) FILTER (WHERE target_direction = 'raised')
+      display_name: Target raises
+      comment: A firm raised its own price target (splits excluded).
+      synonyms: [price target raises, raises]
+      format:
+        type: number
+    - name: target_cuts
+      expr: COUNT(1) FILTER (WHERE target_direction = 'cut')
+      display_name: Target cuts
+      comment: A firm cut its own price target (splits excluded).
+      synonyms: [price target cuts, cuts]
+      format:
+        type: number
+    - name: net_target_changes
+      expr: MEASURE(target_raises) - MEASURE(target_cuts)
+      display_name: Net target changes
+      comment: Target raises minus cuts by firms. Positive = firms more bullish on price.
+      synonyms: [net target revisions by firms]
+      format:
+        type: number
+    - name: avg_target_change
+      expr: AVG(target_chg_pct)
+      display_name: Avg target change
+      comment: Average change of a firm's own target, new / prior - 1, over raises, cuts and unchanged targets.
+      format:
+        type: percentage
+        decimal_places:
+          type: exact
+          places: 1
+    - name: avg_price_target
+      expr: AVG(price_target)
+      display_name: Avg price target
+      comment: Average target published in the selection, in dollars of its day; filter one stock and a recent period.
+      format:
+        type: currency
+        currency_code: USD
+    - name: avg_rating_score
+      expr: AVG(to_rating_score)
+      display_name: Avg rating score
+      comment: Average rating on the 1-5 scale (1 strong buy ... 5 strong sell). Lower = more bullish.
+      synonyms: [average rating]
+      format:
+        type: number
+        decimal_places:
+          type: exact
+          places: 2
+    - name: bullish_share
+      expr: try_divide(COUNT(1) FILTER (WHERE to_rating_score <= 2), COUNT(to_rating_score))
+      display_name: Bullish share
+      comment: Share of actions with a buy or strong buy rating, among actions with a known rating.
+      synonyms: [share of buy ratings, bullish ratings]
+      format:
+        type: percentage
+    - name: firms
+      expr: COUNT(DISTINCT firm)
+      display_name: Firms
+      comment: Distinct research firms in the selection.
+      synonyms: [brokers, number of firms]
+      format:
+        type: number
+    - name: tickers_covered
+      expr: COUNT(DISTINCT ticker)
+      display_name: Tickers covered
+      comment: Distinct tickers with at least one action in the selection.
+      format:
+        type: number

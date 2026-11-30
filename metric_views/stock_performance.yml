@@ -14,7 +14,7 @@ cannot_answer:
   - Stocks outside the ~20-ticker watchlist.
   - Intraday moves; the finest grain is one trading day.
   - Whether an analyst change moved the price afterwards (no event-to-forward-return measure yet).
-  - Analyst data before the job's first daily snapshot (analyst history can't be backfilled).
+  - "Consensus data before the first daily snapshot; firm-level history is in gold.firm_actions."
 example_questions:
   - question: Which stocks did best over the last 5 trading days?
     sql: |

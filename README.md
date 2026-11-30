@@ -60,16 +60,17 @@ Read it **top down**. Sources are on top. The **medallion layers run down the mi
 |---|---|---|
 | `setup` · `create_objects` | Once per environment, and after every prod deploy | Creates the catalog, schemas, landing volume and every table (`IF NOT EXISTS`), applies the contracts, creates the metric views (and runs every measure once), then grants read-only access to `readers`. |
 | `yfinance_daily` · `watchlist_snapshot` | Daily | Copies `seeds/watchlist.csv` into today's `ref.watchlist` partition. |
-| `yfinance_daily` · `ingest` | Daily, 6:30pm ET Mon–Fri | Fetches prices, analyst price targets and recommendations from yfinance, logs every ticker, and rewrites the matching `ds` partitions. If more than 20% of tickers fail, it writes nothing. |
+| `yfinance_daily` · `ingest` | Daily, 6:30pm ET Mon–Fri | Fetches prices, analyst price targets, recommendations and firm-level analyst actions (the last 60 days of them) from yfinance, logs every ticker, and rewrites the matching `ds` partitions. If more than 20% of tickers fail, it writes nothing. |
 | `yfinance_daily` · `build_silver` | Daily, after ingest | Finds the bronze partitions that changed, applies the quality rules (bad rows → quarantine), builds the silver tables and logs every rule's result. |
-| `yfinance_daily` · `build_gold` | Daily, after build_silver | Rebuilds the changed gold partitions: per-stock daily facts with analyst data joined as of each day, analyst change events, and a whole-watchlist daily summary. |
-| `genie_benchmarks` · `run_benchmarks` | Daily 7:30pm ET Mon–Fri, and after every prod deploy | Asks the Genie agent its 15 benchmark questions, lets Databricks grade each answer against reference SQL, logs every result and fails below 80% accuracy. |
+| `yfinance_daily` · `build_gold` | Daily, after build_silver | Rebuilds the changed gold partitions: per-stock daily facts with analyst data joined as of each day, analyst change events, firm actions with readable headlines, and a whole-watchlist daily summary. |
+| `genie_benchmarks` · `run_benchmarks` | Daily 7:30pm ET Mon–Fri, and after every prod deploy | Asks the Genie agent its 19 benchmark questions, lets Databricks grade each answer against reference SQL, logs every result and fails below 80% accuracy. |
 
 Backfill any window without changing code. Each trading day is one `ds` partition, rewritten whole:
 ```bash
 databricks bundle run yfinance_daily -t dev -p <profile> --params period=7d
 databricks bundle run yfinance_daily -t dev -p <profile> --params ds=2026-11-20
 databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=true   # rebuild all silver and gold
+databricks bundle run yfinance_daily -t dev -p <profile> --params actions_days=0      # load every firm action since 2012
 ```
 
 ## Tables
@@ -82,14 +83,17 @@ databricks bundle run yfinance_daily -t dev -p <profile> --params full_refresh=t
 | `bronze.yf_daily_prices` | ticker × trading day (OHLCV, adj close) | trading date | replace partitions |
 | `bronze.yf_price_targets` | ticker × day (analyst low/high/mean/median + raw JSON) | snapshot date | replace partitions |
 | `bronze.yf_recommendations` | ticker × period × day | snapshot date | replace partitions |
+| `bronze.yf_upgrades_downgrades` | ticker × firm × action timestamp (rating, firm's new and prior target) | action date | replace partitions (last 60 days daily) |
 | `silver.daily_prices` | ticker × trading day + return, gap, range, volume vs 20d | trading date | replace partitions |
 | `silver.analyst_targets` | ticker × day + upside, disagreement, change vs last snapshot | snapshot date | replace partitions |
 | `silver.analyst_consensus` | ticker × calendar month × day + bullish %, 1–5 score | snapshot date | replace partitions |
+| `silver.firm_actions` | ticker × firm × action + readable action, 1–5 rating score, target change | action date | replace partitions |
 | `quarantine.silver_rejects` | rejected source row × failed rule (row as JSON) | ds of the row | replace partitions |
 | `gold.ticker_daily` | ticker × trading day: returns 1/5/20d, volatility, analyst data as of that day, upside, change flags | trading date | replace partitions |
 | `gold.analyst_events` | ticker × change × day: target raised/cut, consensus improved/worsened, with a one-line description | snapshot date | replace partitions |
+| `gold.firm_actions` | ticker × firm × action: rating bucket, the firm's own target and its direction (split-safe), one-line headline | action date | replace partitions |
 | `gold.market_daily` | trading day: breadth, avg/median return, top gainer/loser, unusual volume, targets raised/cut | trading date | replace partitions |
-| `metrics.stock_performance` · `market_breadth` · `analyst_activity` | metric views over gold (see [Metric views](#metric-views)) | n/a (views) | live |
+| `metrics.stock_performance` · `market_breadth` · `analyst_activity` · `firm_activity` | metric views over gold (see [Metric views](#metric-views)) | n/a (views) | live |
 | `ops.ingest_log` | ticker × run (status, row counts, error) | run date | append-only |
 | `ops.dq_results` | quality rule × table × run (checked, failed) | run date | append-only |
 | `ops.genie_eval_results` | benchmark question × evaluation run (grade, reasons, Genie's SQL vs reference) | run date | append-only |
@@ -105,20 +109,24 @@ Silver turns raw bronze into **clean, typed, quality-checked tables with the der
 | `daily_prices` | `return_1d` (on `adj_close`), `gap_pct`, `range_pct`, `avg_volume_20d`, `volume_vs_20d` | "NVDA −14.0% on 1.9× its usual volume" |
 | `analyst_targets` | `upside_pct`, `target_spread_pct` (analyst disagreement), change vs the previous snapshot, `is_changed` | "AAPL consensus target raised 3% since yesterday" |
 | `analyst_consensus` | Real `rec_month` (from bronze's relative `0m`/`-1m`), `total_analysts`, `bullish_pct`, `consensus_score` (1 = strong buy … 5 = strong sell) | "NVDA: 63 analysts, 78% bullish, score 2.1" |
+| `firm_actions` | Readable `action` (upgrade, downgrade, initiate, maintain, reiterate), each firm's wording mapped to the same 1–5 score as the consensus, 0 targets as NULL, `target_chg_pct` | "Goldman Sachs, Buy (2): target 300 → 220, −26.7%" |
 
 **Incremental and correct.** Each run finds the earliest bronze `ds` whose data is newer than what silver last built (`_ingest_ts` vs `_built_ts`) and rebuilds that partition **and every later one**, because later rows depend on earlier ones (previous close, 20-day volume, previous snapshot). A run with nothing new does nothing; `full_refresh=true` rebuilds everything. Writes are one `REPLACE WHERE` commit per table, like bronze.
 
 ## Gold layer
 
-Gold is for **answers, not records**: one table per question people (and the agent) actually ask, built from silver only and keyed by **trading date**, so the snapshot-date and relative-period traps are resolved here once.
+Gold is for **answers, not records**: one table per question people (and the agent) actually ask, built from silver only and keyed by **trading date** (firm actions by the date the firm published), so the snapshot-date and relative-period traps are resolved here once.
 
 | Gold table | Answers | Built from |
 |---|---|---|
 | `ticker_daily` | "How is NVDA doing, and what do analysts think, on any given day?" Returns over 1, 5 and 20 days, 20-day volatility, unusual volume, analyst targets and consensus **as of that day**, upside to the target, and flags for what changed | `silver.daily_prices` + `analyst_targets` + `analyst_consensus` |
 | `analyst_events` | "What changed with analysts this week?" One row per target raise/cut or consensus move, with old → new and a ready-to-quote description | `silver.analyst_targets` + `analyst_consensus` |
+| `firm_actions` | "Which firms cut NVDA's target?", "What's Goldman's latest target for Apple?" One row per research firm action, with the rating bucket, the firm's own target and `target_direction` (raised, cut, new, removed, split_adjusted…), and a headline like "Melius Research downgrades NVDA to Hold (from Buy); target cut 315.00 -> 185.00 (-41.3%)" | `silver.firm_actions` |
 | `market_daily` | "How was the market for our names today?" Advancers vs decliners, average and median return, top gainer and loser, unusual volume, targets raised and cut | `gold.ticker_daily` |
 
 **No look-ahead.** Analyst data is joined **as of** each trading day: the latest snapshot on or before that day (within 30 days), never a later one, and two `fail` rules check it on every run. A backtest or an agent reading `ticker_daily` can never use information that wasn't known yet. Change flags fire only on the day a new snapshot arrives, so counting them counts real changes.
+
+**Two kinds of analyst data, kept apart.** The consensus (`ticker_daily`, `analyst_events`) is Yahoo's daily average over its analyst panel and only has history from our first snapshot. Firm actions (`firm_actions`) are each research firm's own calls, with history back to 2012, dated by when the firm published. They come from different sets of analysts (for NVDA, the latest target of each of 32 firms averages $283 while the consensus says $242), so no measure mixes them. Firm targets are in dollars of their day: Yahoo doesn't split-adjust them, so a split shows up as `target_direction = split_adjusted` and is left out of raise/cut counts and target changes.
 
 **Same engine as silver.** Silver and gold share one build engine (`common/build.py`): change detection (including secondary inputs, e.g. a new analyst snapshot rebuilds the trading days from its date on), quality rules from the contracts, the quality gate, and one `REPLACE WHERE` commit per table. Each layer only declares its specs.
 
@@ -131,6 +139,7 @@ Gold answers questions; **metric views define the numbers** those answers are ma
 | `metrics.stock_performance` | `gold.ticker_daily` + latest `ref.watchlist` (join) | date, week, month, ticker, company, asset type, unusual volume, has analyst coverage | `compounded_return`, `win_rate`, `avg_return_1d`, `median_return_1d`, `avg_volatility_20d`, `last_close`, `avg_upside_vs_close`, `avg_consensus_score`, `target_raises` (16 in total) |
 | `metrics.market_breadth` | `gold.market_daily` | date, week, month, weekday | `advance_decline_ratio`, `up_day_share`, `avg_return_1d`, `best_day`, `worst_day`, `targets_raised` (12) |
 | `metrics.analyst_activity` | `gold.analyst_events` + latest `ref.watchlist` | date, week, month, ticker, company, event type, metric | `net_target_revisions`, `target_raises`, `target_cuts`, `consensus_upgrades`, `avg_change_pct` (8) |
+| `metrics.firm_activity` | `gold.firm_actions` + latest `ref.watchlist` | date, week, month, year, ticker, company, firm, action, rating, target direction | `net_upgrades`, `upgrades`, `downgrades`, `initiations`, `target_raises`, `avg_target_change`, `bullish_share`, `avg_rating_score`, `firms` (14) |
 
 ```sql
 SELECT ticker, MEASURE(compounded_return) AS compounded_return, MEASURE(win_rate) AS win_rate
@@ -158,16 +167,17 @@ A **Genie space** ("SignalForge market analyst") lets anyone ask about the watch
 | "Which stock did best over the last 5 trading days?" | Queries `metrics.stock_performance` with `MEASURE(compounded_return)` and answers "PLTR, +19.99%, up on all 5 days" |
 | "Will NVDA go up next week?" | Declines: the space has history only, no forecasts, and offers NVDA's recent performance instead |
 | "What is the price of Bitcoin?" | Declines: only the ~20 watchlist tickers are covered |
+| "What's Morgan Stanley's latest price target on Apple?" | Reads the firm's latest row in `gold.firm_actions` that has a target |
 
 **Nothing is configured in the UI: the space is code.** It deploys with the bundle (`genie_spaces` resource) to dev and prod, like the jobs:
 
 | In the space | Comes from |
 |---|---|
-| Data sources: 3 metric views, 3 gold tables, the watchlist | [`genie/space.yml`](genie/space.yml) |
-| Instructions: where to look, what `ds` and "latest" mean, returns as percentages, NULL handling, no look-ahead, scope | `genie/space.yml`, plus every metric view's **can't answer** list |
-| **30 example questions with SQL** | The table contracts and metric views (the same, already executed, examples as the data dictionary) |
-| Entity matching on `ticker`, `company_name`, `event_type` | `genie/space.yml` ("Tesla" → `TSLA`) |
-| **15 benchmark questions** with reference SQL | `genie/space.yml`, phrased differently from the examples |
+| Data sources: 4 metric views, 4 gold tables, the watchlist | [`genie/space.yml`](genie/space.yml) |
+| Instructions: where to look, what `ds` and "latest" mean, returns as percentages, NULL handling, no look-ahead, consensus vs firm-level analyst data, scope | `genie/space.yml`, plus every metric view's **can't answer** list |
+| **40 example questions with SQL** | The table contracts and metric views (the same, already executed, examples as the data dictionary) |
+| Entity matching on `ticker`, `company_name`, `firm`, `action`, `event_type` | `genie/space.yml` ("Tesla" → `TSLA`, "Goldman" → `Goldman Sachs`) |
+| **19 benchmark questions** with reference SQL | `genie/space.yml`, phrased differently from the examples |
 
 `src/signalforge/genie/space.py` combines them into [`resources/genie.space.yml`](resources/genie.space.yml) with `${var.catalog}` in every name. CI fails if that file is stale, if an example or benchmark reads a table outside the space, or if a benchmark repeats an example question (it would test copying, not understanding).
 
@@ -305,7 +315,7 @@ databricks bundle run yfinance_daily -t dev -p <profile>   # the daily job
 
 ```
 PR into main   →  CI:     uv sync --locked → pytest → databricks bundle validate -t prod
-merge to main  →  Deploy: CI → databricks bundle deploy -t prod → bundle run setup -t prod → bundle run genie_benchmarks -t prod
+merge to main  →  Deploy: CI → databricks bundle deploy -t prod → bundle run setup -t prod → deploy again → bundle run genie_benchmarks -t prod
 ```
 Prod is never deployed by hand. GitHub Actions authenticates as a service principal with OAuth, and its credentials live only in the GitHub `prod` environment. Details: [docs/CICD.md](docs/CICD.md).
 
@@ -318,7 +328,8 @@ Prod is never deployed by hand. GitHub Actions authenticates as a service princi
 - [x] Silver: clean daily prices, analyst targets and consensus with derived measures; quality rules in contracts, quarantine, quality gate
 - [x] Gold: per-stock daily facts with as-of analyst data, analyst change events, whole-watchlist daily summary; no-look-ahead rules
 - [x] Metric views: stock performance, market breadth and analyst activity measures defined once in Unity Catalog, checked in CI
-- [x] Genie agent over gold and metric views: space as code, 30 example SQLs from the contracts, 15 benchmarks run daily and on every deploy
+- [x] Genie agent over gold and metric views: space as code, 40 example SQLs from the contracts, 19 benchmarks run daily and on every deploy
+- [x] Firm-level analyst actions: every upgrade, downgrade and price target by firm since 2012, in bronze, silver, gold, a metric view and Genie
 - [ ] Bluesky Jetstream listener: live `$TICKER` posts
 - [ ] Silver for social posts: cleaning, dedupe, AI sentiment and price-target extraction
 - [ ] Gold for social: buzz vs price, crowd vs analyst targets, caller scorecard

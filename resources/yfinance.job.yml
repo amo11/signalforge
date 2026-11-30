@@ -3,8 +3,8 @@ resources:
     yfinance_daily:
       name: signalforge_yfinance_daily
       description: >
-        Daily. Snapshot the watchlist, pull prices, analyst targets and recommendations from
-        yfinance into bronze, then rebuild the changed silver and gold partitions with quality rules.
+        Daily. Snapshot the watchlist, pull prices, analyst targets, recommendations and firm-level
+        analyst actions from yfinance into bronze, then rebuild the changed silver and gold partitions with quality rules.
         Needs the one-time setup job first.
       max_concurrent_runs: 1
       parameters:                                        # override per run: --params period=7d,ds=2026-11-20
@@ -12,6 +12,8 @@ resources:
           default: "5d"                                  # yfinance window: 5d daily, 7d / 1mo / 2y for backfills
         - name: ds
           default: ""                                    # empty = today in New York
+        - name: actions_days
+          default: "60"                                  # firm actions refresh window in days; "0" = full history (backfill)
         - name: full_refresh
           default: "false"                               # "true" = rebuild every silver and gold partition
       schedule:
@@ -40,7 +42,8 @@ resources:
           spark_python_task:
             python_file: ../src/signalforge/sources/yfinance/job.py
             parameters: ["--catalog", "${var.catalog}", "--src_path", "${workspace.file_path}/src",
-                         "--period={{job.parameters.period}}", "--ds={{job.parameters.ds}}"]
+                         "--period={{job.parameters.period}}", "--ds={{job.parameters.ds}}",
+                         "--actions_days={{job.parameters.actions_days}}"]
 
         - task_key: build_silver
           depends_on: [{task_key: ingest}]

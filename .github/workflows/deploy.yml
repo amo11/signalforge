@@ -1,6 +1,7 @@
 # CD: every merge to main re-runs CI, then deploys the bundle to the prod target and runs the
 # one-time setup job (idempotent, so new tables from a new source get created automatically),
-# then the Genie benchmarks, so a change that makes the agent worse shows up red on the merge.
+# deploys again for the Genie space, then runs the Genie benchmarks, so a change that makes the
+# agent worse shows up red on the merge.
 name: Deploy to prod
 
 on:
@@ -40,13 +41,20 @@ jobs:
         if: steps.detect.outputs.found == 'true'
         uses: databricks/setup-cli@main
 
-      - name: Deploy bundle to prod
+      # Genie rejects a space whose tables don't exist yet, and setup (next step) creates them. So
+      # when a change adds a table to the space, this first deploy updates code and jobs but not the
+      # space; the deploy after setup must then succeed, so a real error still fails the run.
+      - name: Deploy bundle to prod (code and jobs)
         if: steps.detect.outputs.found == 'true'
-        run: databricks bundle deploy -t prod
+        run: databricks bundle deploy -t prod || echo "::warning::first deploy failed; retrying after setup (expected when new tables join the Genie space)"
 
       - name: Run setup job (create any new catalog objects)
         if: steps.detect.outputs.found == 'true'
         run: databricks bundle run setup -t prod
+
+      - name: Deploy bundle to prod again (Genie space, now that every table exists)
+        if: steps.detect.outputs.found == 'true'
+        run: databricks bundle deploy -t prod
 
       - name: Run Genie benchmarks (agent accuracy on the deployed space)
         if: steps.detect.outputs.found == 'true'

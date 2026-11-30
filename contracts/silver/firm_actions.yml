@@ -1,0 +1,102 @@
+table: silver.firm_actions
+description: >
+  Firm-level analyst actions, cleaned: readable action names, empty labels and zero targets
+  as NULL, each rating mapped to the 1-5 scale of silver.analyst_consensus, and the change in
+  the firm's own price target. Built from bronze.yf_upgrades_downgrades.
+grain: one row per ticker per firm per action timestamp
+ds: the action date (action_ts in America/New_York)
+refresh: daily, task build_silver of the signalforge_yfinance_daily job; rebuilds from the earliest changed bronze ds onward
+source: bronze.yf_upgrades_downgrades
+primary_key: [ds, ticker, firm, action_ts]
+tags:
+  layer: silver
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - "Targets are in dollars of their day, not split-adjusted: target_action = adjusts is a split, so its target_chg_pct is not an analyst change."
+  - "Rating scores use the consensus scale (lower = more bullish); a label outside the mapping gets NULL and is counted by the known_rating rule."
+  - "History is capped at about 1,000 actions per ticker by Yahoo; rows can arrive weeks late."
+joins:
+  - "silver.analyst_consensus ON ticker for the consensus rating mix (ds there is a snapshot date, not an action date)"
+lineage: silver
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: NVDA
+  action_ts:
+    description: When the firm published the action.
+    unit: timestamp UTC
+  firm:
+    description: Research firm (broker) that published the action.
+    example: Goldman Sachs
+  action:
+    description: What the firm did with its rating.
+    values: upgrade, downgrade, initiate, maintain, reiterate
+  from_rating:
+    description: Rating before the action, as the firm words it. NULL for initiations and many maintained ratings.
+    example: Hold
+  to_rating:
+    description: Rating after the action, as the firm words it.
+    example: Buy
+  from_rating_score:
+    description: from_rating on the 1-5 scale (1 strong buy, 2 buy, 3 hold, 4 sell, 5 strong sell).
+    unit: score 1-5
+  to_rating_score:
+    description: to_rating on the 1-5 scale (1 strong buy, 2 buy, 3 hold, 4 sell, 5 strong sell).
+    unit: score 1-5
+  target_action:
+    description: What happened to the firm's price target (adjusts = stock split). NULL when no target was published.
+    values: raises, lowers, maintains, announces, adjusts, removes
+  price_target:
+    description: The firm's 12-month price target after the action. NULL if none.
+    unit: USD
+  prior_price_target:
+    description: The firm's previous price target. NULL if none.
+    unit: USD
+  target_chg_pct:
+    description: price_target / prior_price_target - 1. 0.1 means the firm raised its target by 10%.
+    unit: ratio
+  ds:
+    description: Action date in New York, daily partition, YYYY-MM-DD.
+    example: "2026-11-12"
+quality:
+  - name: required_fields
+    check: ticker IS NOT NULL AND grade_ts IS NOT NULL AND trim(firm) <> ''
+    action: quarantine
+    description: Every action needs a ticker, a timestamp and a firm.
+  - name: known_action
+    check: lower(action) IN ('up', 'down', 'init', 'main', 'reit')
+    action: quarantine
+    description: The action code must be one Yahoo documents.
+  - name: non_negative_targets
+    check: coalesce(current_price_target, 0) >= 0 AND coalesce(prior_price_target, 0) >= 0
+    action: quarantine
+    description: Price targets are positive, or 0 for none.
+  - name: known_rating
+    check: to_rating IS NULL OR to_rating_score IS NOT NULL
+    action: warn
+    description: Counts rating labels the 1-5 mapping does not know yet; add them to silver/specs.py.
+  - name: plausible_target_change
+    check: target_chg_pct IS NULL OR target_action = 'adjusts' OR abs(target_chg_pct) < 1
+    action: warn
+    description: A firm more than doubling or halving its own target is rare; kept but counted.
+  - name: ds_is_action_date
+    check: ds = date_format(from_utc_timestamp(action_ts, 'America/New_York'), 'yyyy-MM-dd')
+    action: fail
+    description: ds must be the New York date of action_ts.
+example_questions:
+  - question: Which firms changed their NVDA price target in the latest month of data?
+    sql: |
+      SELECT ds, firm, prior_price_target, price_target, round(target_chg_pct, 3) AS target_chg_pct
+      FROM silver.firm_actions
+      WHERE ticker = 'NVDA' AND target_action IN ('raises', 'lowers')
+        AND ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM silver.firm_actions), 30), 'yyyy-MM-dd')
+      ORDER BY action_ts DESC
+  - question: How bullish are the ratings firms publish, on the 1-5 scale, per year?
+    sql: |
+      SELECT substr(ds, 1, 4) AS year, round(avg(to_rating_score), 2) AS avg_rating_score, count(*) AS actions
+      FROM silver.firm_actions
+      GROUP BY 1
+      ORDER BY 1

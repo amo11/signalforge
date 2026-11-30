@@ -10,10 +10,13 @@ Every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). The same descrip
 | [`bronze.yf_daily_prices`](#bronzeyf_daily_prices) | one row per ticker per trading day | the trading date of the bar (exchange-local, America/New_York), NOT the date the job ran |
 | [`bronze.yf_price_targets`](#bronzeyf_price_targets) | one row per ticker per snapshot day | snapshot date, the day the job ran (America/New_York), NOT a trading or rating date |
 | [`bronze.yf_recommendations`](#bronzeyf_recommendations) | one row per ticker per period per snapshot day | snapshot date, the day the job ran (America/New_York) |
+| [`bronze.yf_upgrades_downgrades`](#bronzeyf_upgrades_downgrades) | one row per ticker per firm per action timestamp | the action date (grade_ts in America/New_York), NOT the day the job ran |
 | [`silver.analyst_consensus`](#silveranalyst_consensus) | one row per ticker per rec_month per snapshot day | snapshot date, the day the job ran (America/New_York) |
 | [`silver.analyst_targets`](#silveranalyst_targets) | one row per ticker per snapshot day | snapshot date, the day the job ran (America/New_York) |
 | [`silver.daily_prices`](#silverdaily_prices) | one row per ticker per trading day | the trading date of the bar (exchange-local, America/New_York) |
+| [`silver.firm_actions`](#silverfirm_actions) | one row per ticker per firm per action timestamp | the action date (action_ts in America/New_York) |
 | [`gold.analyst_events`](#goldanalyst_events) | one row per ticker per event type per snapshot day | the snapshot date the change was first seen (America/New_York) |
+| [`gold.firm_actions`](#goldfirm_actions) | one row per ticker per firm per action timestamp | the action date (action_ts in America/New_York); can be a weekend, unlike ticker_daily |
 | [`gold.market_daily`](#goldmarket_daily) | one row per trading day | the trading date (America/New_York) |
 | [`gold.ticker_daily`](#goldticker_daily) | one row per ticker per trading day | the trading date (exchange-local, America/New_York) |
 | [`quarantine.silver_rejects`](#quarantinesilver_rejects) | one row per rejected source row per failed rule | the ds of the rejected source row (same meaning as in the source table) |
@@ -26,6 +29,7 @@ Every table is partitioned daily on `ds` (STRING `YYYY-MM-DD`). The same descrip
 | Metric view | Built on | Dimensions | Measures |
 |---|---|---|---|
 | [`metrics.analyst_activity`](#metricsanalyst_activity) | `gold.analyst_events`, `ref.watchlist` | 7 | 8 |
+| [`metrics.firm_activity`](#metricsfirm_activity) | `gold.firm_actions`, `ref.watchlist` | 10 | 14 |
 | [`metrics.market_breadth`](#metricsmarket_breadth) | `gold.market_daily` | 4 | 12 |
 | [`metrics.stock_performance`](#metricsstock_performance) | `gold.ticker_daily`, `ref.watchlist` | 8 | 16 |
 
@@ -258,6 +262,59 @@ ORDER BY rec_month
 
 </details>
 
+## `bronze.yf_upgrades_downgrades`
+
+Firm-level analyst actions per ticker as Yahoo reports them: every upgrade, downgrade, initiation, maintained or reiterated rating, with the firm, its exact timestamp, the rating and the firm's new and prior 12-month price target. Raw values, unchanged.
+
+| | |
+|---|---|
+| **Grain** | one row per ticker per firm per action timestamp |
+| **`ds` means** | the action date (grade_ts in America/New_York), NOT the day the job ran |
+| **Primary key** | `ds, ticker, firm, grade_ts` |
+| **Refresh** | daily 6:30pm ET Mon-Fri; each run replaces the partitions of the last 60 days (actions_days), so late rows still land; actions_days=0 reloads the full history |
+| **Source** | Yahoo Finance via yfinance Ticker.upgrades_downgrades |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=bronze`, `refresh=daily`, `source=yfinance` |
+
+**Watch out**
+
+- History goes back to 2012 for many tickers, but Yahoo returns at most about 1,000 rows per ticker, so heavily covered stocks start later (AMZN in 2020).
+- Rows can appear days or weeks after grade_ts; the daily run refreshes the last 60 days.
+- prior_price_target = 0 and current_price_target = 0 mean no target; silver turns them into NULL.
+- Targets are in dollars of their day, not split-adjusted; price_target_action = Adjusts marks a split.
+- ETFs (asset_type = etf in ref.watchlist) have no analyst actions, so they have no rows.
+
+**Joins**
+
+- ref.watchlist ON ticker (latest ds) for company name
+
+| Column | Description | Unit / values | Example |
+|---|---|---|---|
+| `ticker` 🔑 | Exchange ticker symbol. |  | `NVDA` |
+| `grade_ts` 🔑 | When the firm published the action (Yahoo's GradeDate). | timestamp UTC | `2026-11-12 18:17:25` |
+| `firm` 🔑 | Research firm (broker) that published the action. |  | `Goldman Sachs` |
+| `to_grade` | Rating after the action, as the firm words it. Empty if none. |  | `Buy` |
+| `from_grade` | Rating before the action. Empty for initiations and many maintained ratings. |  | `Hold` |
+| `action` | Yahoo's action code. | up, down, init, main, reit |  |
+| `price_target_action` | What happened to the firm's price target. Empty when no target was published. | Raises, Lowers, Maintains, Announces, Adjusts, Removes |  |
+| `current_price_target` | The firm's 12-month price target after the action; 0 = none. | USD |  |
+| `prior_price_target` | The firm's previous price target; 0 = none (e.g. a new initiation). | USD |  |
+| `ds` 🔑 | Action date in New York, daily partition, YYYY-MM-DD. |  | `2026-11-12` |
+| `_ingest_ts` | When this row was written (UTC). Carried-forward rows keep their original value. | timestamp UTC |  |
+| `_batch_id` | Id of the job run that wrote this row. Join to ops.ingest_log.batch_id. |  |  |
+| `_source` | Source system that produced this row, e.g. yfinance. |  |  |
+
+<details><summary><b>Q:</b> How many firm actions did each ticker get in the last 30 days of data?</summary>
+
+```sql
+SELECT ticker, count(*) AS actions
+FROM bronze.yf_upgrades_downgrades
+WHERE ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM bronze.yf_upgrades_downgrades), 30), 'yyyy-MM-dd')
+GROUP BY ticker
+ORDER BY actions DESC
+```
+
+</details>
+
 ## `silver.analyst_consensus`
 
 Analyst rating mix per ticker per calendar month, as seen on each snapshot: counts from strong buy to strong sell, total analysts, bullish/bearish share and a 1-5 consensus score. Resolves bronze's relative period (0m, -1m, ...) into a real rec_month.
@@ -477,6 +534,81 @@ ORDER BY volatility_1d DESC
 
 </details>
 
+## `silver.firm_actions`
+
+Firm-level analyst actions, cleaned: readable action names, empty labels and zero targets as NULL, each rating mapped to the 1-5 scale of silver.analyst_consensus, and the change in the firm's own price target. Built from bronze.yf_upgrades_downgrades.
+
+| | |
+|---|---|
+| **Grain** | one row per ticker per firm per action timestamp |
+| **`ds` means** | the action date (action_ts in America/New_York) |
+| **Primary key** | `ds, ticker, firm, action_ts` |
+| **Refresh** | daily, task build_silver of the signalforge_yfinance_daily job; rebuilds from the earliest changed bronze ds onward |
+| **Source** | bronze.yf_upgrades_downgrades |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=silver`, `refresh=daily`, `source=yfinance` |
+
+**Watch out**
+
+- Targets are in dollars of their day, not split-adjusted: target_action = adjusts is a split, so its target_chg_pct is not an analyst change.
+- Rating scores use the consensus scale (lower = more bullish); a label outside the mapping gets NULL and is counted by the known_rating rule.
+- History is capped at about 1,000 actions per ticker by Yahoo; rows can arrive weeks late.
+
+**Joins**
+
+- silver.analyst_consensus ON ticker for the consensus rating mix (ds there is a snapshot date, not an action date)
+
+| Column | Description | Unit / values | Example |
+|---|---|---|---|
+| `ticker` 🔑 | Exchange ticker symbol. |  | `NVDA` |
+| `action_ts` 🔑 | When the firm published the action. | timestamp UTC |  |
+| `firm` 🔑 | Research firm (broker) that published the action. |  | `Goldman Sachs` |
+| `action` | What the firm did with its rating. | upgrade, downgrade, initiate, maintain, reiterate |  |
+| `from_rating` | Rating before the action, as the firm words it. NULL for initiations and many maintained ratings. |  | `Hold` |
+| `to_rating` | Rating after the action, as the firm words it. |  | `Buy` |
+| `from_rating_score` | from_rating on the 1-5 scale (1 strong buy, 2 buy, 3 hold, 4 sell, 5 strong sell). | score 1-5 |  |
+| `to_rating_score` | to_rating on the 1-5 scale (1 strong buy, 2 buy, 3 hold, 4 sell, 5 strong sell). | score 1-5 |  |
+| `target_action` | What happened to the firm's price target (adjusts = stock split). NULL when no target was published. | raises, lowers, maintains, announces, adjusts, removes |  |
+| `price_target` | The firm's 12-month price target after the action. NULL if none. | USD |  |
+| `prior_price_target` | The firm's previous price target. NULL if none. | USD |  |
+| `target_chg_pct` | price_target / prior_price_target - 1. 0.1 means the firm raised its target by 10%. | ratio |  |
+| `ds` 🔑 | Action date in New York, daily partition, YYYY-MM-DD. |  | `2026-11-12` |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
+
+**Data quality rules**
+
+| Rule | Check (true = good) | Action | Why |
+|---|---|---|---|
+| `required_fields` | `ticker IS NOT NULL AND grade_ts IS NOT NULL AND trim(firm) <> ''` | quarantine | Every action needs a ticker, a timestamp and a firm. |
+| `known_action` | `lower(action) IN ('up', 'down', 'init', 'main', 'reit')` | quarantine | The action code must be one Yahoo documents. |
+| `non_negative_targets` | `coalesce(current_price_target, 0) >= 0 AND coalesce(prior_price_target, 0) >= 0` | quarantine | Price targets are positive, or 0 for none. |
+| `known_rating` | `to_rating IS NULL OR to_rating_score IS NOT NULL` | warn | Counts rating labels the 1-5 mapping does not know yet; add them to silver/specs.py. |
+| `plausible_target_change` | `target_chg_pct IS NULL OR target_action = 'adjusts' OR abs(target_chg_pct) < 1` | warn | A firm more than doubling or halving its own target is rare; kept but counted. |
+| `ds_is_action_date` | `ds = date_format(from_utc_timestamp(action_ts, 'America/New_York'), 'yyyy-MM-dd')` | fail | ds must be the New York date of action_ts. |
+
+<details><summary><b>Q:</b> Which firms changed their NVDA price target in the latest month of data?</summary>
+
+```sql
+SELECT ds, firm, prior_price_target, price_target, round(target_chg_pct, 3) AS target_chg_pct
+FROM silver.firm_actions
+WHERE ticker = 'NVDA' AND target_action IN ('raises', 'lowers')
+  AND ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM silver.firm_actions), 30), 'yyyy-MM-dd')
+ORDER BY action_ts DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> How bullish are the ratings firms publish, on the 1-5 scale, per year?</summary>
+
+```sql
+SELECT substr(ds, 1, 4) AS year, round(avg(to_rating_score), 2) AS avg_rating_score, count(*) AS actions
+FROM silver.firm_actions
+GROUP BY 1
+ORDER BY 1
+```
+
+</details>
+
 ## `gold.analyst_events`
 
 News-like feed of analyst changes: every time the consensus price target is raised or cut, or the consensus rating improves or worsens, one row with the old and new value, the change and a one-line description. Answers "what changed with analysts this week?".
@@ -539,6 +671,110 @@ FROM gold.analyst_events
 WHERE event_type = 'target_raised' AND ds >= date_format(trunc(current_date(), 'MM'), 'yyyy-MM-dd')
 GROUP BY ticker
 ORDER BY total_change DESC
+```
+
+</details>
+
+## `gold.firm_actions`
+
+Who said what about each stock: one row per research firm action (upgrade, downgrade, initiation, maintained or reiterated rating) with the rating, its 1-5 bucket, the firm's own price target and how it moved, and a one-line description. Answers "which firms cut NVDA's target?", "who upgraded Tesla this year?" and "what is Goldman's latest target for Apple?".
+
+| | |
+|---|---|
+| **Grain** | one row per ticker per firm per action timestamp |
+| **`ds` means** | the action date (action_ts in America/New_York); can be a weekend, unlike ticker_daily |
+| **Primary key** | `ds, ticker, firm, action_ts` |
+| **Refresh** | daily, task build_gold of the signalforge_yfinance_daily job; rebuilds from the earliest changed silver ds onward |
+| **Source** | silver.firm_actions |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=gold`, `refresh=daily`, `source=yfinance` |
+
+**Watch out**
+
+- Firm-level, so it does not match the consensus in gold.ticker_daily (target_mean), which Yahoo computes from a different set of analysts; don't mix the two in one number.
+- Targets are in dollars of their day, not split-adjusted. target_direction = split_adjusted marks a split; its target_chg_pct is NULL.
+- For a firm's current target, take its latest row with a price_target (and not removed); targets are for about 12 months after action_ts.
+- History is capped at about 1,000 actions per ticker by Yahoo; rows can arrive weeks late.
+- ETFs have no analyst actions, so they have no rows.
+
+**Joins**
+
+- ref.watchlist ON ticker (latest ds) for company name and asset type
+- gold.ticker_daily ON ticker AND ds for the price on the action date (only trading days have prices)
+
+| Column | Description | Unit / values | Example |
+|---|---|---|---|
+| `ticker` 🔑 | Exchange ticker symbol. |  | `NVDA` |
+| `action_ts` 🔑 | When the firm published the action. | timestamp UTC |  |
+| `firm` 🔑 | Research firm (broker) that published the action. |  | `Goldman Sachs` |
+| `action` | What the firm did with its rating. | upgrade, downgrade, initiate, maintain, reiterate |  |
+| `from_rating` | Rating before the action, as the firm words it. NULL for initiations and many maintained ratings. |  | `Hold` |
+| `to_rating` | Rating after the action, as the firm words it. |  | `Buy` |
+| `to_rating_score` | to_rating on the 1-5 scale of the consensus (1 strong buy, 2 buy, 3 hold, 4 sell, 5 strong sell). | score 1-5 |  |
+| `rating_bucket` | to_rating_score as a word, the same buckets as the consensus rating mix. | strong_buy, buy, hold, sell, strong_sell |  |
+| `rating_score_chg` | to_rating_score - from_rating_score. Negative = more bullish. NULL without a from_rating. | score points |  |
+| `price_target` | The firm's 12-month price target after the action. NULL if none. | USD |  |
+| `prior_price_target` | The firm's previous price target. NULL if none. | USD |  |
+| `target_direction` | What happened to the firm's price target, from the numbers (split_adjusted = stock split, not an opinion). | raised, cut, unchanged, new, removed, split_adjusted, none |  |
+| `target_chg_pct` | price_target / prior_price_target - 1 for raised, cut and unchanged; NULL otherwise. 0.1 = +10%. | ratio |  |
+| `description` | One-line human-readable summary of the action, ready to show or quote. |  | `Goldman Sachs maintains NVDA at Buy; target cut 300.00 -> 220.00 (-26.7%)` |
+| `ds` 🔑 | Action date in New York, daily partition, YYYY-MM-DD. |  | `2026-11-12` |
+| `_built_ts` | When the build task wrote this row (UTC). | timestamp UTC |  |
+| `_batch_id` | Id of the build run that wrote this row. Join to ops.dq_results.batch_id. |  |  |
+
+**Data quality rules**
+
+| Rule | Check (true = good) | Action | Why |
+|---|---|---|---|
+| `known_direction` | `target_direction IN ('raised', 'cut', 'unchanged', 'new', 'removed', 'split_adjusted', 'none')` | fail | Every action gets a target direction. |
+| `direction_matches_targets` | `(target_direction <> 'raised' OR price_target > prior_price_target) AND (target_direction <> 'cut' OR price_target < prior_price_target)` | fail | A raise must go up and a cut must go down. |
+| `ds_is_action_date` | `ds = date_format(from_utc_timestamp(action_ts, 'America/New_York'), 'yyyy-MM-dd')` | fail | ds must be the New York date of action_ts. |
+| `has_description` | `length(description) > 0` | fail | Every action must have a readable summary. |
+
+<details><summary><b>Q:</b> Which firms cut NVDA's price target most recently?</summary>
+
+```sql
+SELECT ds, firm, to_rating, prior_price_target, price_target, round(target_chg_pct, 3) AS target_chg_pct
+FROM gold.firm_actions
+WHERE ticker = 'NVDA' AND target_direction = 'cut'
+ORDER BY action_ts DESC
+LIMIT 10
+```
+
+</details>
+
+<details><summary><b>Q:</b> What is each firm's current price target for AAPL?</summary>
+
+```sql
+SELECT firm, ds AS as_of, to_rating, price_target
+FROM gold.firm_actions
+WHERE ticker = 'AAPL' AND price_target IS NOT NULL AND target_direction <> 'removed'
+  AND ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM gold.firm_actions), 365), 'yyyy-MM-dd')
+QUALIFY row_number() OVER (PARTITION BY firm ORDER BY action_ts DESC) = 1
+ORDER BY price_target DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Show the latest analyst headlines for the watchlist.</summary>
+
+```sql
+SELECT ds, ticker, description
+FROM gold.firm_actions
+ORDER BY action_ts DESC
+LIMIT 20
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which stocks were upgraded or downgraded in the latest 30 days of data?</summary>
+
+```sql
+SELECT ticker, count_if(action = 'upgrade') AS upgrades, count_if(action = 'downgrade') AS downgrades
+FROM gold.firm_actions
+WHERE ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM gold.firm_actions), 30), 'yyyy-MM-dd')
+GROUP BY ticker
+HAVING upgrades + downgrades > 0
+ORDER BY upgrades - downgrades DESC
 ```
 
 </details>
@@ -945,8 +1181,7 @@ Analyst activity, defined once for dashboards, Genie and SQL. One source row = o
 
 **Can't answer**
 
-- Which analyst or firm made a change, or individual ratings; only aggregate targets and consensus.
-- When an analyst published a change; only the day our snapshot saw it.
+- Which firm made a change, or when it published it: this view is the consensus; use metrics.firm_activity or gold.firm_actions.
 - Changes before the job's first two daily snapshots.
 
 **Dimensions**
@@ -1039,6 +1274,131 @@ FROM metrics.analyst_activity
 WHERE event_type = 'target_cut'
 GROUP BY ALL
 ORDER BY avg_change
+```
+
+</details>
+
+## `metrics.firm_activity`
+
+Firm-level analyst activity, defined once for dashboards, Genie and SQL. One source row = one action by one research firm on one stock (gold.firm_actions), dated by when the firm published it, with company name from the watchlist.
+
+| | |
+|---|---|
+| **Built on** | `gold.firm_actions`, `ref.watchlist` |
+| **Refresh** | live view over gold.firm_actions |
+| **Tags** | `contains_pii=false`, `domain=markets`, `layer=metrics`, `refresh=live view over gold.firm_actions`, `source=yfinance` |
+
+**Watch out**
+
+- Firm-level actions, dated by when each firm published (action_date); different analysts from the consensus in metrics.analyst_activity.
+- Targets are in dollars of their day (not split-adjusted); target raises, cuts and avg_target_change leave splits out.
+
+**Can't answer**
+
+- A firm's current target as a measure: take its latest row in gold.firm_actions instead.
+- Individual analysts' names; only the research firm.
+- Ratings or targets from firms Yahoo does not list, or beyond about 1,000 actions per ticker.
+
+**Dimensions**
+
+| Dimension | Description | Expression | Synonyms |
+|---|---|---|---|
+| `action_date` | New York date the firm published the action. | `CAST(ds AS DATE)` | date, day, ds |
+| `action_week` | Monday of the week of the action. | `CAST(DATE_TRUNC('WEEK', ds) AS DATE)` | week |
+| `action_month` | First day of the month of the action. | `CAST(DATE_TRUNC('MONTH', ds) AS DATE)` | month |
+| `action_year` | Calendar year of the action. | `year(CAST(ds AS DATE))` | year |
+| `ticker` | Exchange ticker symbol. | `ticker` | symbol, stock |
+| `company_name` | Company name from the latest watchlist snapshot. | `company.company_name` | company, name |
+| `firm` | Research firm (broker) that published the action. | `firm` | broker, bank, analyst firm, research firm |
+| `action` | What the firm did with its rating: upgrade, downgrade, initiate, maintain or reiterate. | `action` | rating action |
+| `rating_bucket` | Rating after the action as a bucket: strong_buy, buy, hold, sell, strong_sell. | `rating_bucket` | rating, recommendation |
+| `target_direction` | What happened to the firm's price target: raised, cut, unchanged, new, removed, split_adjusted, none. | `target_direction` | target change |
+
+**Measures**
+
+| Measure | Description | Expression | Format |
+|---|---|---|---|
+| `actions` | Number of firm actions selected. | `COUNT(1)` | number |
+| `upgrades` | Rating upgrades by a firm. | `COUNT(1) FILTER (WHERE action = 'upgrade')` | number |
+| `downgrades` | Rating downgrades by a firm. | `COUNT(1) FILTER (WHERE action = 'downgrade')` | number |
+| `net_upgrades` | Upgrades minus downgrades. Positive = firms turning more bullish. | `MEASURE(upgrades) - MEASURE(downgrades)` | number |
+| `initiations` | Firms starting coverage of a stock. | `COUNT(1) FILTER (WHERE action = 'initiate')` | number |
+| `target_raises` | A firm raised its own price target (splits excluded). | `COUNT(1) FILTER (WHERE target_direction = 'raised')` | number |
+| `target_cuts` | A firm cut its own price target (splits excluded). | `COUNT(1) FILTER (WHERE target_direction = 'cut')` | number |
+| `net_target_changes` | Target raises minus cuts by firms. Positive = firms more bullish on price. | `MEASURE(target_raises) - MEASURE(target_cuts)` | number |
+| `avg_target_change` | Average change of a firm's own target, new / prior - 1, over raises, cuts and unchanged targets. | `AVG(target_chg_pct)` | percentage |
+| `avg_price_target` | Average target published in the selection, in dollars of its day; filter one stock and a recent period. | `AVG(price_target)` | currency |
+| `avg_rating_score` | Average rating on the 1-5 scale (1 strong buy ... 5 strong sell). Lower = more bullish. | `AVG(to_rating_score)` | number |
+| `bullish_share` | Share of actions with a buy or strong buy rating, among actions with a known rating. | `try_divide(COUNT(1) FILTER (WHERE to_rating_score <= 2), COUNT(to_rating_score))` | percentage |
+| `firms` | Distinct research firms in the selection. | `COUNT(DISTINCT firm)` | number |
+| `tickers_covered` | Distinct tickers with at least one action in the selection. | `COUNT(DISTINCT ticker)` | number |
+
+<details><summary><b>Q:</b> Which stocks got the most upgrades net of downgrades this year?</summary>
+
+```sql
+SELECT ticker, MEASURE(upgrades) AS upgrades, MEASURE(downgrades) AS downgrades,
+       MEASURE(net_upgrades) AS net_upgrades
+FROM metrics.firm_activity
+WHERE action_year = (SELECT max(year(to_date(ds))) FROM gold.firm_actions)
+GROUP BY ALL
+ORDER BY net_upgrades DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> Which firms are most active on the watchlist?</summary>
+
+```sql
+SELECT firm, MEASURE(actions) AS actions, MEASURE(tickers_covered) AS tickers
+FROM metrics.firm_activity
+GROUP BY ALL
+ORDER BY actions DESC
+LIMIT 10
+```
+
+</details>
+
+<details><summary><b>Q:</b> Were firms raising or cutting price targets each month?</summary>
+
+```sql
+SELECT action_month, MEASURE(target_raises) AS raises, MEASURE(target_cuts) AS cuts,
+       MEASURE(avg_target_change) AS avg_target_change
+FROM metrics.firm_activity
+GROUP BY ALL
+ORDER BY action_month DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> What share of firm ratings are bullish, per stock?</summary>
+
+```sql
+SELECT company_name, ticker, MEASURE(bullish_share) AS bullish_share, MEASURE(actions) AS actions
+FROM metrics.firm_activity
+GROUP BY ALL
+ORDER BY bullish_share DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> How many firms initiated coverage of each stock?</summary>
+
+```sql
+SELECT ticker, MEASURE(initiations) AS initiations, MEASURE(firms) AS firms
+FROM metrics.firm_activity
+GROUP BY ALL
+ORDER BY initiations DESC
+```
+
+</details>
+
+<details><summary><b>Q:</b> How has the average firm rating moved year by year?</summary>
+
+```sql
+SELECT action_year, MEASURE(avg_rating_score) AS avg_rating_score, MEASURE(actions) AS actions
+FROM metrics.firm_activity
+GROUP BY ALL
+ORDER BY action_year
 ```
 
 </details>
@@ -1189,7 +1549,7 @@ Per-stock performance and analyst sentiment, defined once for dashboards, Genie 
 - Stocks outside the ~20-ticker watchlist.
 - Intraday moves; the finest grain is one trading day.
 - Whether an analyst change moved the price afterwards (no event-to-forward-return measure yet).
-- Analyst data before the job's first daily snapshot (analyst history can't be backfilled).
+- Consensus data before the first daily snapshot; firm-level history is in gold.firm_actions.
 
 **Dimensions**
 

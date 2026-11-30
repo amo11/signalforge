@@ -12,22 +12,26 @@
 title: SignalForge market analyst
 description: >
   Ask about the watchlist's stocks in plain English: performance, volatility, volume, market
-  breadth and what analysts changed. Answers come from the gold tables and metric views, with
-  analyst data as known on each trading day. For analysis and learning only, not investment advice.
+  breadth, what analysts changed and which research firms upgraded, downgraded or moved their price
+  targets. Answers come from the gold tables and metric views, with consensus analyst data as known
+  on each trading day. For analysis and learning only, not investment advice.
 
 tables:
   - metrics.stock_performance
   - metrics.market_breadth
   - metrics.analyst_activity
+  - metrics.firm_activity
   - gold.ticker_daily
   - gold.market_daily
   - gold.analyst_events
+  - gold.firm_actions
   - ref.watchlist
 
 # Columns whose values people type in their own words ("Tesla", "tsla", "target cut").
 entity_matching:
   gold.ticker_daily: [ticker]
   gold.analyst_events: [ticker, event_type]
+  gold.firm_actions: [ticker, firm, action, rating_bucket, target_direction]
   ref.watchlist: [ticker, company_name, asset_type]
 
 sample_questions:
@@ -35,6 +39,7 @@ sample_questions:
   - How was market breadth each week?
   - Which stocks have the most upside to the analyst target right now?
   - What did analysts change this week?
+  - Which firms cut NVDA's price target most recently?
   - Which day was the worst for the watchlist, and who fell the most?
 
 instructions: |
@@ -44,7 +49,8 @@ instructions: |
     MEASURE(<measure>) and GROUP BY the dimensions. Never SELECT * from a metric view.
   - For row-level facts (a stock's close or return on a given day, the top gainer on a day, the text of
     an analyst change) use the gold tables. ticker_daily is one row per stock per trading day;
-    market_daily is one row per trading day for the whole watchlist; analyst_events is one row per change.
+    market_daily is one row per trading day for the whole watchlist; analyst_events is one row per
+    consensus change; firm_actions is one row per research firm action.
   - Company names and asset types (stock or etf) are in ref.watchlist; use its latest ds only.
   - When a question asks which day or when something happened to a stock (its best or worst day, its
     close on a date), answer from the rows of gold.ticker_daily and return ds. Measures such as
@@ -53,6 +59,7 @@ instructions: |
   ## Dates
   - ds is a STRING 'YYYY-MM-DD'. In ticker_daily and market_daily it is the trading date. In
     analyst_events it is the day our daily snapshot saw the change, not when the analyst published it.
+    In firm_actions it is the New York date the firm published the action (it can be a weekend).
   - "Latest", "today" or "right now" means the latest ds in the table, not current_date(): there is no
     row for weekends, holidays or today before the evening run.
   - "Last N trading days" means the last N distinct ds values. "This week" or "this month" means the
@@ -68,10 +75,20 @@ instructions: |
   - Prices are in USD.
 
   ## Analyst data
-  - Analyst columns are as of each trading day (the latest snapshot on or before it), so there is no
-    look-ahead. ETFs (SPY, QQQ) have no analyst data; that is expected, not missing data.
-  - If analyst results are empty, say that analyst history starts with the first daily snapshot and
-    changes need two snapshots, rather than saying nothing happened.
+  - There are two kinds, from different sets of analysts; never mix them in one number:
+    - Consensus (gold.ticker_daily analyst columns, gold.analyst_events, metrics.analyst_activity): the
+      average target and rating mix, as of each trading day (the latest daily snapshot on or before it),
+      so there is no look-ahead. History starts with the first snapshot; changes need two snapshots.
+    - Firm-level (gold.firm_actions, metrics.firm_activity): each research firm's upgrade, downgrade,
+      initiation or reiteration, with its own price target, dated by when the firm published it. Use it
+      for "which firm", "who upgraded", "when" and a firm's own target. History goes back years.
+  - A firm's current target is its latest gold.firm_actions row with a price_target (not removed).
+  - Upgrade and downgrade mean action = 'upgrade' / 'downgrade' in firm_actions. "Target raised" or "cut"
+    for a firm means target_direction = 'raised' / 'cut'; split_adjusted rows are stock splits, not opinions.
+  - Firm-level targets are in dollars of their day (not split-adjusted); compare targets of the same period.
+  - In firm_actions, "this year" or "this month" means the year or month of its latest ds.
+  - ETFs (SPY, QQQ) have no analyst data; that is expected, not missing data. If consensus results are
+    empty, say consensus changes need two daily snapshots, rather than saying nothing happened.
 
   ## Scope
   - The data covers about 20 watchlist tickers, daily, from Yahoo Finance. If a question is about other
@@ -167,3 +184,32 @@ benchmarks:
       FROM gold.ticker_daily
       WHERE unusual_volume
       ORDER BY ds, ticker
+  - question: Which research firm has published the most notes on NVDA?
+    sql: |
+      SELECT firm, count(*) AS actions
+      FROM gold.firm_actions
+      WHERE ticker = 'NVDA'
+      GROUP BY firm
+      ORDER BY actions DESC
+      LIMIT 1
+  - question: How many times was Tesla downgraded in 2025?
+    sql: |
+      SELECT MEASURE(downgrades) AS downgrades
+      FROM metrics.firm_activity
+      WHERE ticker = 'TSLA' AND action_year = 2025
+  - question: What's Morgan Stanley's latest price target on Apple?
+    sql: |
+      SELECT price_target
+      FROM gold.firm_actions
+      WHERE ticker = 'AAPL' AND firm = 'Morgan Stanley' AND price_target IS NOT NULL
+        AND target_direction <> 'removed'
+      ORDER BY action_ts DESC
+      LIMIT 1
+  - question: Which stock had the most firm price target cuts this month?
+    sql: |
+      SELECT ticker, MEASURE(target_cuts) AS target_cuts
+      FROM metrics.firm_activity
+      WHERE action_month = (SELECT max(CAST(DATE_TRUNC('MONTH', ds) AS DATE)) FROM gold.firm_actions)
+      GROUP BY ALL
+      ORDER BY target_cuts DESC
+      LIMIT 1

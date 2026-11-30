@@ -1,0 +1,120 @@
+table: gold.firm_actions
+description: >
+  Who said what about each stock: one row per research firm action (upgrade, downgrade,
+  initiation, maintained or reiterated rating) with the rating, its 1-5 bucket, the firm's own
+  price target and how it moved, and a one-line description. Answers "which firms cut NVDA's
+  target?", "who upgraded Tesla this year?" and "what is Goldman's latest target for Apple?".
+grain: one row per ticker per firm per action timestamp
+ds: the action date (action_ts in America/New_York); can be a weekend, unlike ticker_daily
+refresh: daily, task build_gold of the signalforge_yfinance_daily job; rebuilds from the earliest changed silver ds onward
+source: silver.firm_actions
+primary_key: [ds, ticker, firm, action_ts]
+tags:
+  layer: gold
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - "Firm-level, so it does not match the consensus in gold.ticker_daily (target_mean), which Yahoo computes from a different set of analysts; don't mix the two in one number."
+  - "Targets are in dollars of their day, not split-adjusted. target_direction = split_adjusted marks a split; its target_chg_pct is NULL."
+  - "For a firm's current target, take its latest row with a price_target (and not removed); targets are for about 12 months after action_ts."
+  - "History is capped at about 1,000 actions per ticker by Yahoo; rows can arrive weeks late."
+  - ETFs have no analyst actions, so they have no rows.
+joins:
+  - "ref.watchlist ON ticker (latest ds) for company name and asset type"
+  - "gold.ticker_daily ON ticker AND ds for the price on the action date (only trading days have prices)"
+lineage: silver
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: NVDA
+  action_ts:
+    description: When the firm published the action.
+    unit: timestamp UTC
+  firm:
+    description: Research firm (broker) that published the action.
+    example: Goldman Sachs
+  action:
+    description: What the firm did with its rating.
+    values: upgrade, downgrade, initiate, maintain, reiterate
+  from_rating:
+    description: Rating before the action, as the firm words it. NULL for initiations and many maintained ratings.
+    example: Hold
+  to_rating:
+    description: Rating after the action, as the firm words it.
+    example: Buy
+  to_rating_score:
+    description: to_rating on the 1-5 scale of the consensus (1 strong buy, 2 buy, 3 hold, 4 sell, 5 strong sell).
+    unit: score 1-5
+  rating_bucket:
+    description: to_rating_score as a word, the same buckets as the consensus rating mix.
+    values: strong_buy, buy, hold, sell, strong_sell
+  rating_score_chg:
+    description: to_rating_score - from_rating_score. Negative = more bullish. NULL without a from_rating.
+    unit: score points
+  price_target:
+    description: The firm's 12-month price target after the action. NULL if none.
+    unit: USD
+  prior_price_target:
+    description: The firm's previous price target. NULL if none.
+    unit: USD
+  target_direction:
+    description: What happened to the firm's price target, from the numbers (split_adjusted = stock split, not an opinion).
+    values: raised, cut, unchanged, new, removed, split_adjusted, none
+  target_chg_pct:
+    description: price_target / prior_price_target - 1 for raised, cut and unchanged; NULL otherwise. 0.1 = +10%.
+    unit: ratio
+  description:
+    description: One-line human-readable summary of the action, ready to show or quote.
+    example: "Goldman Sachs maintains NVDA at Buy; target cut 300.00 -> 220.00 (-26.7%)"
+  ds:
+    description: Action date in New York, daily partition, YYYY-MM-DD.
+    example: "2026-11-12"
+quality:
+  - name: known_direction
+    check: target_direction IN ('raised', 'cut', 'unchanged', 'new', 'removed', 'split_adjusted', 'none')
+    action: fail
+    description: Every action gets a target direction.
+  - name: direction_matches_targets
+    check: (target_direction <> 'raised' OR price_target > prior_price_target) AND (target_direction <> 'cut' OR price_target < prior_price_target)
+    action: fail
+    description: A raise must go up and a cut must go down.
+  - name: ds_is_action_date
+    check: ds = date_format(from_utc_timestamp(action_ts, 'America/New_York'), 'yyyy-MM-dd')
+    action: fail
+    description: ds must be the New York date of action_ts.
+  - name: has_description
+    check: length(description) > 0
+    action: fail
+    description: Every action must have a readable summary.
+example_questions:
+  - question: Which firms cut NVDA's price target most recently?
+    sql: |
+      SELECT ds, firm, to_rating, prior_price_target, price_target, round(target_chg_pct, 3) AS target_chg_pct
+      FROM gold.firm_actions
+      WHERE ticker = 'NVDA' AND target_direction = 'cut'
+      ORDER BY action_ts DESC
+      LIMIT 10
+  - question: What is each firm's current price target for AAPL?
+    sql: |
+      SELECT firm, ds AS as_of, to_rating, price_target
+      FROM gold.firm_actions
+      WHERE ticker = 'AAPL' AND price_target IS NOT NULL AND target_direction <> 'removed'
+        AND ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM gold.firm_actions), 365), 'yyyy-MM-dd')
+      QUALIFY row_number() OVER (PARTITION BY firm ORDER BY action_ts DESC) = 1
+      ORDER BY price_target DESC
+  - question: Show the latest analyst headlines for the watchlist.
+    sql: |
+      SELECT ds, ticker, description
+      FROM gold.firm_actions
+      ORDER BY action_ts DESC
+      LIMIT 20
+  - question: Which stocks were upgraded or downgraded in the latest 30 days of data?
+    sql: |
+      SELECT ticker, count_if(action = 'upgrade') AS upgrades, count_if(action = 'downgrade') AS downgrades
+      FROM gold.firm_actions
+      WHERE ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM gold.firm_actions), 30), 'yyyy-MM-dd')
+      GROUP BY ticker
+      HAVING upgrades + downgrades > 0
+      ORDER BY upgrades - downgrades DESC

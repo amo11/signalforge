@@ -1,0 +1,65 @@
+table: bronze.yf_upgrades_downgrades
+description: >
+  Firm-level analyst actions per ticker as Yahoo reports them: every upgrade, downgrade,
+  initiation, maintained or reiterated rating, with the firm, its exact timestamp, the rating
+  and the firm's new and prior 12-month price target. Raw values, unchanged.
+grain: one row per ticker per firm per action timestamp
+ds: the action date (grade_ts in America/New_York), NOT the day the job ran
+refresh: daily 6:30pm ET Mon-Fri; each run replaces the partitions of the last 60 days (actions_days), so late rows still land; actions_days=0 reloads the full history
+source: "Yahoo Finance via yfinance Ticker.upgrades_downgrades"
+primary_key: [ds, ticker, firm, grade_ts]
+tags:
+  layer: bronze
+  domain: markets
+  source: yfinance
+  refresh: daily
+  contains_pii: "false"
+caveats:
+  - "History goes back to 2012 for many tickers, but Yahoo returns at most about 1,000 rows per ticker, so heavily covered stocks start later (AMZN in 2020)."
+  - "Rows can appear days or weeks after grade_ts; the daily run refreshes the last 60 days."
+  - "prior_price_target = 0 and current_price_target = 0 mean no target; silver turns them into NULL."
+  - "Targets are in dollars of their day, not split-adjusted; price_target_action = Adjusts marks a split."
+  - ETFs (asset_type = etf in ref.watchlist) have no analyst actions, so they have no rows.
+joins:
+  - "ref.watchlist ON ticker (latest ds) for company name"
+lineage: true
+columns:
+  ticker:
+    description: Exchange ticker symbol.
+    example: NVDA
+  grade_ts:
+    description: When the firm published the action (Yahoo's GradeDate).
+    unit: timestamp UTC
+    example: "2026-11-12 18:17:25"
+  firm:
+    description: Research firm (broker) that published the action.
+    example: Goldman Sachs
+  to_grade:
+    description: Rating after the action, as the firm words it. Empty if none.
+    example: Buy
+  from_grade:
+    description: Rating before the action. Empty for initiations and many maintained ratings.
+    example: Hold
+  action:
+    description: Yahoo's action code.
+    values: up, down, init, main, reit
+  price_target_action:
+    description: What happened to the firm's price target. Empty when no target was published.
+    values: Raises, Lowers, Maintains, Announces, Adjusts, Removes
+  current_price_target:
+    description: The firm's 12-month price target after the action; 0 = none.
+    unit: USD
+  prior_price_target:
+    description: The firm's previous price target; 0 = none (e.g. a new initiation).
+    unit: USD
+  ds:
+    description: Action date in New York, daily partition, YYYY-MM-DD.
+    example: "2026-11-12"
+example_questions:
+  - question: How many firm actions did each ticker get in the last 30 days of data?
+    sql: |
+      SELECT ticker, count(*) AS actions
+      FROM bronze.yf_upgrades_downgrades
+      WHERE ds >= date_format(date_sub((SELECT max(to_date(ds)) FROM bronze.yf_upgrades_downgrades), 30), 'yyyy-MM-dd')
+      GROUP BY ticker
+      ORDER BY actions DESC

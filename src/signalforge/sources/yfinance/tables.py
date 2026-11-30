@@ -32,4 +32,14 @@ f"""CREATE TABLE IF NOT EXISTS {c}.bronze.yf_recommendations (
   {meta},
   ds STRING NOT NULL
 ) PARTITIONED BY (ds)""",
+
+f"""CREATE TABLE IF NOT EXISTS {c}.bronze.yf_upgrades_downgrades (
+  ticker STRING NOT NULL,
+  grade_ts TIMESTAMP NOT NULL,
+  firm STRING NOT NULL,
+  to_grade STRING, from_grade STRING, action STRING, price_target_action STRING,
+  current_price_target DOUBLE, prior_price_target DOUBLE,
+  {meta},
+  ds STRING NOT NULL
+) PARTITIONED BY (ds)""",
     ]
