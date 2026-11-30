@@ -25,7 +25,8 @@ Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Sch
 ## Data rules (do not break)
 - **Every table is `PARTITIONED BY (ds)`**, `ds` a STRING `YYYY-MM-DD` in America/New_York.
 - **`ds` means different things per table**: trading date for prices, snapshot (run) date for
-  analyst tables, run date for `ops.ingest_log`. Check the contract before joining.
+  consensus analyst tables, the date the firm published for `firm_actions` (can be a weekend), run
+  date for `ops.ingest_log`. Check the contract before joining.
 - **Writes replace whole ds partitions** (`INSERT … REPLACE WHERE ds …`): bronze through
   `RunContext.replace_partitions`, silver and gold in `common/build.py`. Never MERGE or plain-append data
   tables; only the `ops` logs (`ingest_log`, `dq_results`, `genie_eval_results`) are append-only.
@@ -35,6 +36,9 @@ Catalogs: `signalforge_dev` (developer) and `signalforge_prod` (CI/CD only). Sch
   applied by the one-time `setup` job.
 - **For a number that a metric view defines** (returns over a period, win rate, A/D ratio, target
   revisions), query the `metrics.*` view with `MEASURE(<name>)` and `GROUP BY` instead of re-deriving it.
+- **Two kinds of analyst data, never mixed in one number**: the consensus (`analyst_targets`,
+  `analyst_consensus`, `ticker_daily`, `analyst_events`) and each firm's own actions (`firm_actions`).
+  Firm targets are not split-adjusted (`target_direction = split_adjusted` marks a split).
 - **Answer questions from gold first** (`gold.ticker_daily`, `gold.analyst_events`, `gold.market_daily`), then silver. Never bronze for analysis.
 - **Gold joins analyst data as of each trading day** (latest snapshot on or before ds); never join a later snapshot (look-ahead). `fail` rules enforce it.
 - **Data quality rules live in the contracts** (`quality:`): `quarantine` rules run on source rows

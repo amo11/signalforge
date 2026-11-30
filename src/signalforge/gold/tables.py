@@ -27,6 +27,18 @@ f"""CREATE TABLE IF NOT EXISTS {c}.gold.analyst_events (
   ds STRING NOT NULL
 ) PARTITIONED BY (ds)""",
 
+f"""CREATE TABLE IF NOT EXISTS {c}.gold.firm_actions (
+  ticker STRING NOT NULL,
+  action_ts TIMESTAMP NOT NULL,
+  firm STRING NOT NULL,
+  action STRING, from_rating STRING, to_rating STRING, to_rating_score INT, rating_bucket STRING,
+  rating_score_chg INT,
+  price_target DOUBLE, prior_price_target DOUBLE, target_direction STRING, target_chg_pct DOUBLE,
+  description STRING,
+  {lineage},
+  ds STRING NOT NULL
+) PARTITIONED BY (ds)""",
+
 f"""CREATE TABLE IF NOT EXISTS {c}.gold.market_daily (
   tickers BIGINT, advancers BIGINT, decliners BIGINT, unchanged BIGINT,
   avg_return_1d DOUBLE, median_return_1d DOUBLE,

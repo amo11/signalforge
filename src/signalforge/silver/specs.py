@@ -64,9 +64,54 @@ SELECT ticker, period,
 FROM {good} WHERE {ds_pred}"""
 
 
+# Firm rating labels -> the 1-5 scale of silver.analyst_consensus (1 = strong buy ... 5 = strong sell).
+# Unknown labels give NULL and are counted by the known_rating warn rule.
+RATING_SCORES = {
+    1: ["strong buy", "top pick", "conviction buy", "action list buy"],
+    2: ["buy", "outperform", "overweight", "market outperform", "sector outperform", "outperformer",
+        "positive", "accumulate", "long-term buy", "add"],
+    3: ["neutral", "hold", "equal-weight", "market perform", "sector perform", "sector weight",
+        "peer perform", "perform", "in-line", "average", "fair value", "mixed"],
+    4: ["underperform", "underweight", "market underperform", "sector underperform", "reduce",
+        "negative", "sell"],
+    5: ["strong sell"],
+}
+ACTIONS = {"up": "upgrade", "down": "downgrade", "init": "initiate", "main": "maintain", "reit": "reiterate"}
+
+
+def rating_score_sql(col: str) -> str:
+    whens = " ".join(f"WHEN lower(trim({col})) IN ({', '.join(repr(x) for x in labels)}) THEN {score}"
+                     for score, labels in RATING_SCORES.items())
+    return f"CASE {whens} END"
+
+
+def _firm_actions(good: str, ds_pred: str, lineage: str, catalog: str = "") -> str:
+    action = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in ACTIONS.items())
+    return f"""
+WITH a AS (
+  SELECT ticker, grade_ts AS action_ts, trim(firm) AS firm,
+         CASE lower(action) {action} END AS action,
+         nullif(trim(from_grade), '') AS from_rating,
+         nullif(trim(to_grade), '') AS to_rating,
+         lower(nullif(trim(price_target_action), '')) AS target_action,
+         CASE WHEN current_price_target > 0 THEN current_price_target END AS price_target,
+         CASE WHEN prior_price_target > 0 THEN prior_price_target END AS prior_price_target,
+         ds
+  FROM {good} WHERE {ds_pred})
+SELECT ticker, action_ts, firm, action, from_rating, to_rating,
+       {rating_score_sql('from_rating')} AS from_rating_score,
+       {rating_score_sql('to_rating')} AS to_rating_score,
+       target_action, price_target, prior_price_target,
+       try_divide(price_target, prior_price_target) - 1 AS target_chg_pct,
+       {lineage}, ds
+FROM a"""
+
+
 SPECS = [
     Spec("silver.daily_prices", "bronze.yf_daily_prices", "ticker", 45, _daily_prices),
     Spec("silver.analyst_targets", "bronze.yf_price_targets", "ticker", 30, _analyst_targets),
     Spec("silver.analyst_consensus", "bronze.yf_recommendations", "concat(ticker, '|', period)", 0,
          _analyst_consensus),
+    Spec("silver.firm_actions", "bronze.yf_upgrades_downgrades", "concat(firm, '|', CAST(grade_ts AS STRING))", 0,
+         _firm_actions),
 ]

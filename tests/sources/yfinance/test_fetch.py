@@ -1,6 +1,7 @@
 import pandas as pd
 
-from signalforge.sources.yfinance.fetch import (fetch_all, normalize_history,
+from signalforge.silver.specs import RATING_SCORES, rating_score_sql
+from signalforge.sources.yfinance.fetch import (ACTION_COLS, fetch_all, normalize_actions, normalize_history,
                                                 normalize_recommendations, normalize_targets)
 
 DS = "2026-11-28"
@@ -41,6 +42,40 @@ def test_recommendations_renamed():
     assert df.iloc[0]["strong_buy"] == 5 and df.iloc[0]["period"] == "0m"
 
 
+def _actions():
+    idx = pd.DatetimeIndex(pd.to_datetime(["2026-11-12 18:17:25", "2026-11-03 02:30:00",
+                                           "2026-11-03 02:30:00", "2026-09-01 12:00:00"]), name="GradeDate")
+    return pd.DataFrame({"Firm": ["Goldman Sachs", "UBS", "UBS", "Old Firm"],
+                         "ToGrade": ["Buy", "Neutral", "Neutral", "Hold"], "FromGrade": ["Buy", "", "", ""],
+                         "Action": ["main", "init", "init", "init"],
+                         "priceTargetAction": ["Lowers", "Announces", "Announces", ""],
+                         "currentPriceTarget": [220.0, 340.0, 340.0, 0.0],
+                         "priorPriceTarget": [300.0, 0.0, 0.0, 0.0]}, index=idx)
+
+
+def test_actions_dated_in_new_york_deduped_and_windowed():
+    df = normalize_actions("NVDA", _actions(), since_ds="2026-10-01")
+    assert list(df.columns) == ACTION_COLS
+    # 02:30 UTC on Nov 3 is still Nov 2 in New York; the duplicate UBS row is dropped
+    assert list(df["ds"]) == ["2026-11-12", "2026-11-02"]
+    assert str(df["grade_ts"].dt.tz) == "UTC" and df.iloc[0]["firm"] == "Goldman Sachs"
+    assert len(normalize_actions("NVDA", _actions(), since_ds=None)) == 3, "None = full history"
+
+
+def test_actions_without_target_fields_still_load():
+    old = _actions().drop(columns=["priceTargetAction", "currentPriceTarget", "priorPriceTarget"])
+    df = normalize_actions("NVDA", old, None)
+    assert df["current_price_target"].isna().all() and df["price_target_action"].isna().all()
+    assert normalize_actions("SPY", pd.DataFrame(), None).empty
+
+
+def test_rating_labels_map_to_the_consensus_scale():
+    labels = [x for xs in RATING_SCORES.values() for x in xs]
+    assert len(labels) == len(set(labels)), "a label maps to two scores"
+    sql = rating_score_sql("to_rating")
+    assert "WHEN lower(trim(to_rating)) IN ('strong buy'" in sql and sql.endswith("THEN 5 END")
+
+
 class _FakeYF:
     class Ticker:
         def __init__(self, tk):
@@ -53,6 +88,7 @@ class _FakeYF:
 
         analyst_price_targets = {"current": 1, "low": 1, "high": 2, "mean": 1.5, "median": 1.5}
         recommendations = pd.DataFrame()
+        upgrades_downgrades = _actions()
 
 
 class _NoAnalystYF:
@@ -68,23 +104,24 @@ class _NoAnalystYF:
             raise RuntimeError("404 No fundamentals data found")
 
         recommendations = pd.DataFrame()
+        upgrades_downgrades = pd.DataFrame()   # ETFs: yfinance logs the 404 and returns nothing
 
 
 def test_missing_analyst_data_keeps_prices():
     res = fetch_all(["SPY"], period="5d", ds=DS, pause_s=0, retries=0, yf_module=_NoAnalystYF)
     assert res.log[0]["status"] == "ok" and "targets" in res.log[0]["error"]
-    prices, targets, _ = res.frames()
-    assert len(prices) == 1 and targets.empty
-    # the targets call errored -> only that table keeps SPY's old rows. Recs came back
-    # empty without an error, which is "no data", not a failure, so nothing is kept there.
-    assert res.failed == {"prices": [], "targets": ["SPY"], "recs": []}
+    prices, targets, _, actions = res.frames()
+    assert len(prices) == 1 and targets.empty and actions.empty
+    # the targets call errored -> only that table keeps SPY's old rows. Recs and actions came
+    # back empty without an error, which is "no data", not a failure, so nothing is kept there.
+    assert res.failed == {"prices": [], "targets": ["SPY"], "recs": [], "actions": []}
 
 
 def test_one_bad_ticker_is_logged_not_fatal():
     res = fetch_all(["TSLA", "BAD"], period="5d", ds=DS, pause_s=0, retries=1, yf_module=_FakeYF)
     status = {r["ticker"]: r["status"] for r in res.log}
     assert status == {"TSLA": "ok", "BAD": "fail"}
-    prices, targets, _ = res.frames()
-    assert len(prices) == 1 and len(targets) == 1
+    prices, targets, _, actions = res.frames()
+    assert len(prices) == 1 and len(targets) == 1 and len(actions) == 3
     # a price failure means the ticker failed for every table
-    assert res.failed == {"prices": ["BAD"], "targets": ["BAD"], "recs": ["BAD"]}
+    assert res.failed == {"prices": ["BAD"], "targets": ["BAD"], "recs": ["BAD"], "actions": ["BAD"]}

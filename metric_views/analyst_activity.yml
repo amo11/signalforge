@@ -9,8 +9,7 @@ caveats:
   - "Events are dated by the snapshot that saw the change (event_date), not by when the analyst published it."
   - The first event needs two snapshots, so the view is empty until the second daily run.
 cannot_answer:
-  - Which analyst or firm made a change, or individual ratings; only aggregate targets and consensus.
-  - When an analyst published a change; only the day our snapshot saw it.
+  - "Which firm made a change, or when it published it: this view is the consensus; use metrics.firm_activity or gold.firm_actions."
   - Changes before the job's first two daily snapshots.
 example_questions:
   - question: Which stocks had the most net target raises this month?

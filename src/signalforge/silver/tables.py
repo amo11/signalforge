@@ -32,4 +32,14 @@ f"""CREATE TABLE IF NOT EXISTS {c}.silver.analyst_consensus (
   {lineage},
   ds STRING NOT NULL
 ) PARTITIONED BY (ds)""",
+
+f"""CREATE TABLE IF NOT EXISTS {c}.silver.firm_actions (
+  ticker STRING NOT NULL,
+  action_ts TIMESTAMP NOT NULL,
+  firm STRING NOT NULL,
+  action STRING, from_rating STRING, to_rating STRING, from_rating_score INT, to_rating_score INT,
+  target_action STRING, price_target DOUBLE, prior_price_target DOUBLE, target_chg_pct DOUBLE,
+  {lineage},
+  ds STRING NOT NULL
+) PARTITIONED BY (ds)""",
     ]
